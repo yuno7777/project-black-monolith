@@ -90,11 +90,19 @@ when two different tickets concern the same order.
 
 ## Rehearse the policy
 
-Open **Policies & practice**. Choose the refund workflow and preview a $100
-refund, then a $125 refund with the same currency and destination. At a $100
-threshold, the first belongs to support and the second to finance. Both
-require explicit approval. Practice is a preview. It can be used before
-connecting a payment or messaging system. A newly registered agent starts in
+Open **Policies & practice**. Edit the refund threshold or choose a dedicated
+review team for customer replies, CRM updates, or invoice reviews. Leave those
+team fields blank to use the default team for replies and CRM updates and the
+finance team for invoice reviews. Choose a workflow and enter a sample action,
+then select **Compare routes**. The dashboard shows which team would review
+the same action under the active and draft policies and flags teams with zero
+configured reviewers. Counts reflect the tenant's configured team assignments.
+
+For example, compare a $125 refund against an active $100 threshold and a draft
+$125 threshold. The active policy asks finance to review it and the draft asks
+the default team. Rehearsal makes no changes and sends nothing to a connected
+app. Only an admin can save the draft. Saving a changed policy invalidates
+pending approvals. A newly registered agent starts in
 practice-only mode. Its workload can submit a practice request using its grant
 and a body containing `templateId` and `action`. After practicing, an admin
 can switch the agent out of practice-only mode in **Agents** to admit proposals.
@@ -268,7 +276,8 @@ python3 scripts/business_practice_connector.py receipt --db ./practice.sqlite3 -
 | Operation | Endpoint | Credential |
 | --- | --- | --- |
 | Read agents, policy, decisions, activity and report | `GET /api/business` | Viewer or above |
-| Preview a policy result | `POST /api/business/practice` | Viewer or above, or workload grant for an agent practice request |
+| Rehearse a route with `action`, `templateId`, and `draftPolicy` | `POST /api/business/practice` | Viewer or above |
+| Practice an action using the active policy | `POST /api/business/practice` | Viewer or above, or workload grant for an agent practice request |
 | Save agent or policy | `POST /api/business/agents`, `POST /api/business/policies` | Admin |
 | Submit an exact action | `POST /api/business/proposals` | Workload grant |
 | Decide or reconcile | `POST /api/business/decisions` | Analyst or admin on the required team |

@@ -19,20 +19,32 @@ function identity(value: unknown): value is string {
     value.length <= 128 && !/[\u0000-\u001f\u007f]/.test(value);
 }
 
-export function reviewerTeams(tenant: string, actor: string): string[] {
-  let match: string[] | undefined;
+function tenantReviewerTeams(tenant: string, actor?: string) {
+  const reviewers = new Map<string, string[]>();
   for (const item of configuredList("MONOLITH_BUSINESS_REVIEWERS_JSON")) {
     if (!item || typeof item !== "object" || !("tenant" in item) || !identity(item.tenant) ||
         !("actor" in item) || !identity(item.actor) || !("teams" in item) ||
         !Array.isArray(item.teams) || item.teams.length > 64 || !item.teams.every(identity)) {
       throw new TriageError(503, "business reviewer configuration is invalid");
     }
-    if (item.tenant === tenant && item.actor === actor) {
-      if (match) throw new TriageError(503, "business reviewer configuration is ambiguous");
-      match = item.teams;
+    if (item.tenant === tenant && (actor === undefined || item.actor === actor)) {
+      if (reviewers.has(item.actor)) throw new TriageError(503, "business reviewer configuration is ambiguous");
+      reviewers.set(item.actor, item.teams);
     }
   }
-  return match ?? [];
+  return reviewers;
+}
+
+export function reviewerTeams(tenant: string, actor: string): string[] {
+  return tenantReviewerTeams(tenant, actor).get(actor) ?? [];
+}
+
+export function configuredReviewerCounts(tenant: string) {
+  const counts = new Map<string, number>();
+  for (const teams of tenantReviewerTeams(tenant).values()) {
+    for (const team of new Set(teams)) counts.set(team, (counts.get(team) ?? 0) + 1);
+  }
+  return counts;
 }
 
 type DispatchResult = { status: "succeeded" | "failed" | "uncertain"; reference?: string };

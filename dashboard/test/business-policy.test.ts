@@ -68,3 +68,19 @@ test("each template restricts actions and the refund follow-up requires an expli
   assert.equal(practiceBusinessAction({ ...reply, afterRefundId: refundId }, policy, "sales").ok, false);
   assert.equal(practiceBusinessAction({ ...reply, afterRefundId: "not-a-decision" }, policy, "refund").ok, false);
 });
+
+test("dedicated action teams preserve fallbacks and the refund threshold", () => {
+  const draft = parseBusinessPolicy({ ...policy, actionTeams: { customer_reply: "customer-care", crm_update: "sales" } });
+  assert.equal(evaluateBusinessAction(parseBusinessAction(reply), draft).reviewerTeam, "customer-care");
+  const update = parseBusinessAction({ kind: "crm_update", recordId: "deal-9", field: "stage", value: "qualified" });
+  assert.equal(evaluateBusinessAction(update, draft).reviewerTeam, "sales");
+  const invoice = parseBusinessAction({ kind: "invoice_review", invoiceId: "inv-9", note: "Check discount" });
+  assert.equal(evaluateBusinessAction(invoice, draft).reviewerTeam, "finance");
+  const invoicePolicy = parseBusinessPolicy({ ...policy, actionTeams: { invoice_review: "accounts-payable" } });
+  assert.equal(evaluateBusinessAction(invoice, invoicePolicy).reviewerTeam, "accounts-payable");
+  assert.equal(evaluateBusinessAction(parseBusinessAction(refund), draft).reviewerTeam, "support");
+  assert.deepEqual(parseBusinessPolicy({ ...policy, actionTeams: {} }), policy);
+  for (const actionTeams of [{ refund: "finance" }, { customer_reply: "Support" }, { invoice_review: null }, []]) {
+    assert.throws(() => parseBusinessPolicy({ ...policy, actionTeams }), BusinessPolicyError);
+  }
+});
