@@ -2,9 +2,10 @@ import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
 import {
   BUSINESS_TEMPLATES, DEFAULT_BUSINESS_POLICY, evaluateBusinessAction,
-  parseBusinessAction, parseBusinessPolicy, validateTemplateAction,
+  parseBusinessAction, parseBusinessPolicy, validateTemplateAction, zendeskTarget,
   type BusinessAction, type BusinessActionKind, type BusinessPolicy, type BusinessTemplateId,
 } from "@/lib/business-policy";
+import { usesZendeskConnector, zendeskWorkloadTicket } from "@/lib/business-connector";
 import { withTenantDb } from "@/lib/db";
 import { TriageError, type Workload } from "@/lib/github-triage";
 import { lockSession, sessionRevokedIn } from "@/lib/incident-store";
@@ -22,6 +23,7 @@ export type BusinessDecision = {
 
 export type BusinessAgent = {
   agent_id: string; owner: string; allowed_kinds: BusinessActionKind[]; paused: boolean; practice_only: boolean;
+  zendesk_tickets: string[];
   updated_at: string; last_activity: string | null;
 };
 
@@ -60,7 +62,7 @@ async function invalidate(db: PoolClient, tenant: string, actor: string, agent?:
     [tenant, agent ?? null, actor]);
 }
 
-export type AgentSettings = {agentId: string; owner: string; allowedKinds: BusinessActionKind[]; paused: boolean; practiceOnly?: boolean; createOnly?: boolean};
+export type AgentSettings = {agentId: string; owner: string; allowedKinds: BusinessActionKind[]; paused: boolean; practiceOnly?: boolean; createOnly?: boolean; zendeskTickets?: unknown};
 export function saveBusinessAgent(tenant: string, actor: string, input: AgentSettings) {
   const kinds = new Set<string>(BUSINESS_TEMPLATES.flatMap(t => [...t.actionKinds]));
   if (typeof input.agentId !== "string" || !ID.test(input.agentId) || typeof input.owner !== "string" || !input.owner.trim() ||
@@ -70,15 +72,22 @@ export function saveBusinessAgent(tenant: string, actor: string, input: AgentSet
       input.allowedKinds.some(kind => !kinds.has(kind)) || new Set(input.allowedKinds).size !== input.allowedKinds.length) {
     throw new TriageError(422, "invalid agent settings");
   }
+  const tickets = input.zendeskTickets;
+  if (tickets !== undefined && (!Array.isArray(tickets) || tickets.length > 50 ||
+      tickets.some(ticket => !zendeskTarget(ticket)) || new Set(tickets).size !== tickets.length)) {
+    throw new TriageError(422, "enter up to 50 distinct Zendesk ticket targets such as zendesk:sandbox:42");
+  }
+  const scope: string[] | null = tickets === undefined ? null : [...tickets].sort();
   return withTenantDb(tenant, async db => {
     await lockConfig(db, tenant, true);
-    const result = await db.query(`insert into monolith.business_agents as a (tenant_id,agent_id,owner,allowed_kinds,paused,practice_only)
-      values ($1,$2,$3,$4,$5,$6) on conflict (tenant_id,agent_id) do update
-      set owner=excluded.owner,allowed_kinds=excluded.allowed_kinds,paused=excluded.paused,practice_only=excluded.practice_only,updated_at=clock_timestamp()
-      where not $7 and (a.owner,a.allowed_kinds,a.paused,a.practice_only)
-        is distinct from (excluded.owner,excluded.allowed_kinds,excluded.paused,excluded.practice_only)
+    const result = await db.query(`insert into monolith.business_agents as a (tenant_id,agent_id,owner,allowed_kinds,paused,practice_only,zendesk_tickets)
+      values ($1,$2,$3,$4,$5,$6,coalesce($8::text[],'{}')) on conflict (tenant_id,agent_id) do update
+      set owner=excluded.owner,allowed_kinds=excluded.allowed_kinds,paused=excluded.paused,practice_only=excluded.practice_only,
+        zendesk_tickets=coalesce($8,a.zendesk_tickets),updated_at=clock_timestamp()
+      where not $7 and (a.owner,a.allowed_kinds,a.paused,a.practice_only,a.zendesk_tickets)
+        is distinct from (excluded.owner,excluded.allowed_kinds,excluded.paused,excluded.practice_only,coalesce($8,a.zendesk_tickets))
       returning agent_id`, [tenant, input.agentId, input.owner.trim(), [...input.allowedKinds].sort(),
-        input.paused, input.practiceOnly ?? true, input.createOnly ?? false]);
+        input.paused, input.practiceOnly ?? true, input.createOnly ?? false, scope]);
     if (input.createOnly && !result.rowCount) {
       throw new TriageError(409, "This agent already exists. Open its permissions to make changes.");
     }
@@ -105,10 +114,80 @@ export function saveBusinessPolicy(tenant: string, actor: string, value: Busines
   });
 }
 
-async function agentPermitted(db: PoolClient, tenant: string, agent: string, kind: BusinessActionKind, practice = false) {
-  const {rowCount} = await db.query(`select 1 from monolith.business_agents where tenant_id=$1
-    and agent_id=$2 and not paused and ($4 or not practice_only) and $3=any(allowed_kinds)`, [tenant, agent, kind, practice]);
-  return rowCount === 1;
+export function pauseBusinessAgent(tenant: string, actor: string, agent: unknown) {
+  if (typeof agent !== "string" || !ID.test(agent)) throw new TriageError(422, "invalid agent ID");
+  return withTenantDb(tenant, async db => {
+    await lockConfig(db, tenant, true);
+    const {rows: [settings]} = await db.query<{paused: boolean}>(`select paused from monolith.business_agents
+      where tenant_id=$1 and agent_id=$2`, [tenant, agent]);
+    if (!settings) throw new TriageError(404, "agent not found");
+    if (!settings.paused) {
+      await db.query(`update monolith.business_agents set paused=true, updated_at=clock_timestamp()
+        where tenant_id=$1 and agent_id=$2`, [tenant, agent]);
+      await invalidate(db, tenant, actor, agent);
+      await audit(db, tenant, actor, "agent_paused", agent);
+    }
+    return { agent, paused: true };
+  });
+}
+
+type ZendeskTarget = NonNullable<ReturnType<typeof zendeskTarget>>;
+
+function replyTarget(action: BusinessAction) {
+  return action.kind === "customer_reply" && !action.afterRefundId ? zendeskTarget(action.recipient) : null;
+}
+
+async function agentBlockReason(db: PoolClient, tenant: string, agent: string,
+  operation: "read" | "practice" | "propose" | "approve", target: ZendeskTarget | null, action?: BusinessAction) {
+  const {rows: [settings]} = await db.query<BusinessAgent>(`select * from monolith.business_agents
+    where tenant_id=$1 and agent_id=$2`, [tenant, agent]);
+  if (!settings || settings.paused) return "Agent is paused or unregistered.";
+  if (settings.practice_only && (operation === "propose" || operation === "approve")) return "Agent is in practice-only mode.";
+  if (action && !settings.allowed_kinds.includes(action.kind)) return "Action kind is outside the agent's permissions.";
+  const zendesk = usesZendeskConnector(tenant);
+  if (zendesk || target || settings.zendesk_tickets.length ||
+      (action?.kind === "customer_reply" && action.recipient.startsWith("zendesk:"))) {
+    if (!zendesk || !target) return "A Zendesk agent can access individual Zendesk tickets only.";
+    if (!settings.zendesk_tickets.includes(target.recipient)) return "Ticket is outside the agent's Zendesk permissions.";
+  }
+  return null;
+}
+
+async function authorizeBusinessWorkload<T>(workload: Workload, operation: "read" | "practice" | "propose",
+  target: ZendeskTarget | null, action: BusinessAction | undefined,
+  run: (db: PoolClient, ticket: Awaited<ReturnType<typeof zendeskWorkloadTicket>> | null) => Promise<T>) {
+  const {tenant, agent, session} = workload;
+  const result = await withTenantDb(tenant, async db => {
+    await lockConfig(db, tenant);
+    await lockSession(db, tenant, agent, session);
+    let reason = await sessionRevokedIn(db, tenant, agent, session) ? "Workload session is revoked." :
+      await agentBlockReason(db, tenant, agent, operation, target, action);
+    let ticket = null;
+    if (!reason && target) {
+      try {
+        ticket = await zendeskWorkloadTicket(target, tenant, operation === "read");
+      } catch (error) {
+        if (!(error instanceof TriageError) || error.status !== 422) throw error;
+        reason = "Ticket is outside the connector's Zendesk permissions.";
+      }
+    }
+    if (reason) {
+      await audit(db, tenant, agent, "agent_access_blocked", `${operation.toUpperCase()} · ${reason}`);
+      return { reason };
+    }
+    return { value: await run(db, ticket) };
+  });
+  if (result.reason) throw new TriageError(403, result.reason);
+  return result.value!;
+}
+
+export function readZendeskForWorkload(workload: Workload, recipient: unknown) {
+  const target = zendeskTarget(recipient);
+  if (!target) throw new TriageError(422, "provide a Zendesk ticket target such as zendesk:sandbox:42");
+  return authorizeBusinessWorkload(workload, "read", target, undefined, async (db, ticket) => {
+    await audit(db, workload.tenant, workload.agent, "zendesk_ticket_read", "Read an allowed Zendesk ticket.");
+    return ticket;
+  });
 }
 
 export type BusinessProposal = {requestId: string; caseId: string; templateId: BusinessTemplateId; action: BusinessAction};
@@ -121,12 +200,7 @@ export function proposeBusinessAction(workload: Workload, input: BusinessProposa
   const {tenant, agent, session} = workload;
   const digest = createHash("sha256").update(JSON.stringify([tenant,agent,session,input.requestId.toLowerCase(),
     input.caseId,template,action])).digest("hex");
-  return withTenantDb(tenant, async db => {
-    await lockConfig(db, tenant);
-    await lockSession(db, tenant, agent, session);
-    if (await sessionRevokedIn(db, tenant, agent, session) || !(await agentPermitted(db, tenant, agent, action.kind))) {
-      throw new TriageError(403, "workload cannot propose this action");
-    }
+  return authorizeBusinessWorkload(workload, "propose", replyTarget(action), action, async db => {
     const existing = await db.query<BusinessDecision>(`select * from monolith.business_decisions
       where tenant_id=$1 and agent_id=$2 and session_id=$3 and request_id=$4`, [tenant, agent, session, input.requestId]);
     if (existing.rows[0]) {
@@ -160,14 +234,8 @@ export function readBusinessPolicy(tenant: string) {
 export function practiceBusinessAction(workload: Workload, input: {templateId: BusinessTemplateId; action: BusinessAction}) {
   const action = parseBusinessAction(input.action);
   validateTemplateAction(input.templateId, action);
-  const {tenant, agent, session} = workload;
-  return withTenantDb(tenant, async db => {
-    await lockConfig(db, tenant);
-    await lockSession(db, tenant, agent, session);
-    if (await sessionRevokedIn(db, tenant, agent, session) || !(await agentPermitted(db, tenant, agent, action.kind, true))) {
-      throw new TriageError(403, "workload cannot practice this action");
-    }
-    return {ok:true, ...evaluateBusinessAction(action, await currentPolicy(db, tenant))};
+  return authorizeBusinessWorkload(workload, "practice", replyTarget(action), action, async db => {
+    return {ok:true, ...evaluateBusinessAction(action, await currentPolicy(db, workload.tenant))};
   });
 }
 
@@ -253,8 +321,9 @@ export async function reviewBusinessAction(tenant: string, actor: string, teams:
     if (row.status !== "dispatching") return row;
     let status: Status;
     let reference: string | null = null;
+    let reason: string | null = null;
     if (await sessionRevokedIn(db, tenant, row.agent_id, row.session_id)) status = "revoked";
-    else if (!(await agentPermitted(db, tenant, row.agent_id, row.action.kind))) status = "stale";
+    else if ((reason = await agentBlockReason(db, tenant, row.agent_id, "approve", replyTarget(row.action), row.action))) status = "stale";
     else if (row.expired) status = "expired";
     else {
       try {
@@ -267,7 +336,7 @@ export async function reviewBusinessAction(tenant: string, actor: string, teams:
     }
     const result = await db.query<BusinessDecision>(`update monolith.business_decisions set status=$3,reference=$4
       where tenant_id=$1 and id=$2 returning *`, [tenant,row.id,status,reference]);
-    await audit(db, tenant, actor, status, reference ?? "", row.id);
+    await audit(db, tenant, actor, status, reason ?? reference ?? "", row.id);
     return result.rows[0];
   });
 }

@@ -4,7 +4,7 @@ import { businessRequest } from "./business-ui";
 type Ticket = { sandbox: string; ticket: string; recipient: string };
 type Preview = { ok: boolean; reason: string; reviewerTeam?: string };
 
-export function ZendeskSetup({ openAgents }: { openAgents: () => void }) {
+export function ZendeskSetup({ openAgents }: { openAgents: (recipient: string) => void }) {
   const [ticket, setTicket] = useState("");
   const [reply, setReply] = useState("");
   const [checked, setChecked] = useState<Ticket | null>(null);
@@ -63,10 +63,10 @@ export function ZendeskSetup({ openAgents }: { openAgents: () => void }) {
         <p>{preview.reason}</p>
       </div>}
     </form>}
-    {preview?.ok && <section className="biz-panel">
+    {preview?.ok && checked && <section className="biz-panel">
       <h2>Register a practice agent</h2>
       <p>Use the agent ID from the workload grant. A workspace admin can enable live proposals after rehearsal.</p>
-      <button className="ghost-btn" onClick={openAgents}>Add a support agent</button>
+      <button className="ghost-btn" onClick={() => openAgents(checked.recipient)}>Add a support agent</button>
     </section>}
     {error && <p className="ops-error" role="alert">{error}</p>}
   </>;

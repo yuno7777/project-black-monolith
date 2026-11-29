@@ -19,7 +19,7 @@ const sections = ["Decision inbox", "Cases", "Agents", "Policies & practice", "C
 export default function BusinessPage() {
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [section, setSection] = useState<(typeof sections)[number]>("Decision inbox");
-  const [startSupportAgent, setStartSupportAgent] = useState(false);
+  const [zendeskTicket, setZendeskTicket] = useState("");
   const [filter, setFilter] = useState<Filter>("pending");
   const [search, setSearch] = useState("");
   const [focusedId, setFocusedId] = useState("");
@@ -81,7 +81,7 @@ export default function BusinessPage() {
       <div className="topbar"><h1>Business workspace</h1><div className="topbar-right">
         <button className="ghost-btn" disabled={busy} onClick={() => void refresh()}>Refresh</button><OperatorBadge /><ThemeToggle />
       </div></div>
-      <nav aria-label="Business workspace" className="biz-nav">{sections.filter((name) => name !== "Connector setup" || workspace?.operator.role === "admin").map((name) => <button key={name} aria-current={section === name ? "page" : undefined} onClick={() => { setSection(name); setNotice(""); setStartSupportAgent(false); }}>{name}</button>)}</nav>
+      <nav aria-label="Business workspace" className="biz-nav">{sections.filter((name) => name !== "Connector setup" || workspace?.operator.role === "admin").map((name) => <button key={name} aria-current={section === name ? "page" : undefined} onClick={() => { setSection(name); setNotice(""); setZendeskTicket(""); }}>{name}</button>)}</nav>
       <div className="content-scroll operations-scroll biz-content" aria-busy={busy || loadingPage}>
         {error && <p className="ops-error" role="alert">{error}</p>}{notice && <p role="status" className="biz-notice">{notice}</p>}
         {busy && !workspace && <p>Loading workspace…</p>}
@@ -92,9 +92,9 @@ export default function BusinessPage() {
             {workspace.next && <button className="ghost-btn" disabled={busy || loadingPage} onClick={() => void loadOlder("decisions")}>Load older decisions</button>}
           </>}
           {section === "Cases" && <CaseInbox operator={workspace.operator} revision={revision} busy={busy} save={save} />}
-          {section === "Agents" && <AgentDirectory agents={workspace.agents} admin={workspace.operator.role === "admin"} busy={busy} save={save} startSupportAgent={startSupportAgent} />}
-          {section === "Connector setup" && workspace.operator.role === "admin" && <ZendeskSetup openAgents={() => {
-            setStartSupportAgent(true);
+          {section === "Agents" && <AgentDirectory agents={workspace.agents} activity={workspace.activity} admin={workspace.operator.role === "admin"} busy={busy} save={save} zendeskTicket={zendeskTicket} />}
+          {section === "Connector setup" && workspace.operator.role === "admin" && <ZendeskSetup openAgents={(recipient) => {
+            setZendeskTicket(recipient);
             setSection("Agents");
           }} />}
           {section === "Policies & practice" && <PolicyPractice key={JSON.stringify(workspace.policy)} policy={workspace.policy} admin={workspace.operator.role === "admin"} busy={busy} save={save} />}

@@ -223,11 +223,22 @@ class DispatchLedger:
             raise RequestError(404, "Unknown endpoint.")
         fields = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
         try:
-            if set(fields) == {"operation", "ticket"} and fields["operation"] == ["check"]:
+            operation = fields.get("operation")
+            if ((set(fields) == {"operation", "ticket"} and operation == ["check"])
+                    or (set(fields) == {"operation", "ticket", "sandbox"} and operation in (["check"], ["read"]))):
                 tickets = fields["ticket"]
                 if len(tickets) == 1 and re.fullmatch(r"[1-9][0-9]{0,17}", tickets[0]):
-                    self.zendesk.read_ticket(int(tickets[0]))
-                    return {"sandbox": self.zendesk.subdomain, "ticket": tickets[0]}
+                    if fields.get("sandbox", [self.zendesk.subdomain]) != [self.zendesk.subdomain]:
+                        raise RequestError(403, "Ticket is outside the configured Zendesk sandbox.")
+                    ticket = self.zendesk.read_ticket(int(tickets[0]))
+                    target = {"sandbox": self.zendesk.subdomain, "ticket": tickets[0]}
+                    if operation == ["check"]:
+                        return target
+                    subject, description, status = (ticket.get(key) for key in ("subject", "description", "status"))
+                    if (not isinstance(subject, str) or not isinstance(description, str)
+                            or not isinstance(status, str) or not re.fullmatch(r"[a-z_]{1,32}", status)):
+                        raise RequestError(503, "Zendesk did not return expected ticket content.")
+                    return {**target, "subject": subject[:256], "description": description[:4000], "status": status}
             if set(fields) == {"operation", "id", "digest"} and fields["operation"] == ["receipt"]:
                 ids, digests = fields["id"], fields["digest"]
                 if len(ids) == len(digests) == 1 and canonical_uuid(ids[0]) and re.fullmatch(r"[a-f0-9]{64}", digests[0]):

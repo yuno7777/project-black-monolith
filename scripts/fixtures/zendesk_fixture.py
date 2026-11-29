@@ -12,6 +12,7 @@ REPLY = {"kind": "customer_reply", "recipient": "zendesk:pilot-sandbox:42", "bod
 class ZendeskFixture:
     def __init__(self):
         self.writes = []
+        self.reads = []
         self.receipts = []
         self.fail = ""
         self.block = None
@@ -47,5 +48,8 @@ class ZendeskFixture:
             else:
                 response = {"audits": [], "meta": {"has_more": True, "after_cursor": "next fixture page"}}
         else:
-            response = {"ticket": {"id": TICKET, "updated_at": "2026-11-22T10:00:00Z"}}
+            self.reads.append(TICKET)
+            response = {"ticket": {"id": TICKET, "updated_at": "2026-11-22T10:00:00Z", "status": "open",
+                                   "subject": "Sandbox case", "description": "Synthetic customer question.",
+                                   "requester_id": 999, "tags": ["private-fixture-tag"]}}
         return io.BytesIO(json.dumps(response).encode())

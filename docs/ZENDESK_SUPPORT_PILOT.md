@@ -41,10 +41,39 @@ only its Monolith workload grant. The connector holds the Zendesk OAuth token.
    A successful check confirms read access to that ticket. Enter a synthetic
    reply and select **Preview approval route** to see its review team.
 5. Select **Add a support agent** to open a practice-only registration with
-   **Send customer reply** selected. Use the agent ID from the workload grant.
+   **Send customer reply** selected and the checked ticket in **Allowed
+   Zendesk tickets**. Use the agent ID from the workload grant.
    Assign a reviewer to the team shown in the preview. After rehearsal, an
    admin can edit the agent's permissions to enable live proposals.
    [Workload credentials and reviewer roles](BUSINESS_CONTROL_CENTER.md#set-up-a-team)
+
+## Limit an agent's Zendesk access
+
+Open **Business workspace → Agents → Edit permissions**. Enter each permitted
+ticket as `zendesk:your-sandbox:42`, one per line. A target must be on both the
+agent's list and the connector's `--ticket` list. The same limit applies to
+reads, rehearsal by the workload, and proposals. Every live reply still
+requires exact approval. After upgrading, existing agent registrations start
+with an empty ticket list until an admin grants access and pending proposals
+from before the upgrade cannot be sent without current permission.
+
+Using the issued workload token, an agent reads one permitted ticket with
+`POST /api/business/zendesk/ticket`. The response includes the ticket's
+subject, status, and up to 4,000 characters of its description. Keep both the
+Zendesk and connector credentials in the infrastructure serving Monolith so
+the workload uses this route for ticket access.
+
+```sh
+curl --fail-with-body -sS "$MONOLITH_DASHBOARD_API_URL/api/business/zendesk/ticket" \
+  -H "X-Monolith-Workload-Token: $MONOLITH_WORKLOAD_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data '{"recipient":"zendesk:your-sandbox:42"}'
+```
+
+The agent card shows recent policy blocks and their reasons. **Activity &
+reports** keeps the timeline. An admin can use **Pause access** on the agent
+card to stop future protected reads and proposals and invalidate pending
+approvals. Pausing does not reverse provider actions already performed.
 
 ## Rehearse a support reply
 

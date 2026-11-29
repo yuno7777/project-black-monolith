@@ -84,10 +84,38 @@ def run_workflow(api, agent, token, operator, ledger, provider, logs, *, analyst
     preview = request(api + "/practice", operator, payload={"templateId": "support", "action": REPLY})
     require(preview["ok"] and preview["reviewerTeam"] == "support" and not provider.writes,
             "Setup and practice must leave the provider unchanged.")
-    settings = {"agentId": agent, "owner": "Support", "allowedKinds": ["customer_reply"],
-                "paused": False, "practiceOnly": False}
-    request(api + "/agents", operator, payload=settings)
-    request(api + "/agents", operator, expected=409, payload={**settings, "practiceOnly": True, "createOnly": True})
+    agent_settings = {"agentId": agent, "owner": "Support", "allowedKinds": ["customer_reply"],
+                      "paused": False, "practiceOnly": False}
+    request(api + "/agents", operator, payload=agent_settings)
+    workload = {"X-Monolith-Workload-Token": token}
+    ticket_api = api + "/zendesk/ticket"
+    target = {"recipient": REPLY["recipient"]}
+    reads_before = len(provider.reads)
+    request(ticket_api, operator, expected=401, payload=target)
+    request(ticket_api, workload, expected=403, payload=target)
+    request(ticket_api, {**workload, "X-Monolith-Tenant-Id": "another-tenant"}, expected=403, payload=target)
+    require(len(provider.reads) == reads_before, "An agent without permission reached Zendesk.")
+    request(api + "/agents", analyst, expected=403, payload={**agent_settings, "zendeskTickets": [REPLY["recipient"]]})
+    request(api + "/agents", operator, expected=422, payload={**agent_settings, "zendeskTickets": [REPLY["recipient"] + "\n"]})
+    scoped_settings = {**agent_settings, "zendeskTickets": [REPLY["recipient"], "zendesk:pilot-sandbox:43", "zendesk:other-sandbox:42"]}
+    request(api + "/agents", operator, payload=scoped_settings)
+    request(api + "/agents", operator, expected=409, payload={**scoped_settings, "practiceOnly": True, "createOnly": True})
+    ticket = request(ticket_api, workload, payload=target)
+    require(ticket == {**checked, "subject": "Sandbox case", "description": "Synthetic customer question.", "status": "open"},
+            "Allowed ticket read returned unexpected content or unneeded private fields.")
+    reads_before = len(provider.reads)
+    for outside in ("zendesk:pilot-sandbox:44", "zendesk:pilot-sandbox:43", "zendesk:other-sandbox:42"):
+        request(ticket_api, workload, expected=403, payload={"recipient": outside})
+        request(api + "/proposals", workload, expected=403, payload={
+            "requestId": str(uuid4()), "caseId": "blocked", "templateId": "support",
+            "action": {**REPLY, "recipient": outside, "body": "Private draft fixture"},
+        })
+    workspace = request(api, operator)
+    blocks = [row for row in workspace["activity"] if row["event"] == "agent_access_blocked"]
+    require(len(provider.reads) == reads_before and not provider.writes and not workspace["decisions"]
+            and not request(api + "/cases", operator)["cases"] and len(blocks) == 7
+            and all(row["actor"] == agent and "Private draft" not in row["note"] for row in blocks)
+            and not request(api, outsider)["activity"], "Scope denial reached Zendesk, changed a case, or leaked audit data.")
 
     interrupted_reply = {**REPLY, "body": "Synthetic café reply.\nThanks!"}
 
@@ -204,3 +232,24 @@ def run_workflow(api, agent, token, operator, ledger, provider, logs, *, analyst
     expected = verify_zendesk_pilot.reply("pilot-sandbox", TICKET, state["marker"], "approved")
     require([item["comment"]["body"] for item in provider.writes] == [expected["body"], interrupted_reply["body"]],
             "Zendesk received an extra or changed write.")
+
+    pending = propose()
+    request(api + "/agents/pause", analyst, expected=403, payload={"agentId": agent})
+    request(api + "/agents/pause", operator, payload={"agentId": agent})
+    reads_before = len(provider.reads)
+    request(ticket_api, workload, expected=403, payload=target)
+    decide(pending, "approve", expected=409)
+    paused = request(api, operator)
+    require(paused["agents"][0]["paused"] and len(provider.reads) == reads_before and len(provider.writes) == 2
+            and any(row["event"] == "agent_paused" and row["note"] == agent for row in paused["activity"]),
+            "Pausing the agent did not revoke access, invalidate its approval, or record an event.")
+    request(api + "/agents", operator, payload=agent_settings)
+    require(request(ticket_api, workload, payload=target)["recipient"] == REPLY["recipient"],
+            "Updating legacy fields unexpectedly removed the agent's ticket permissions.")
+
+    pending = propose()
+    request(api + "/agents", operator, payload={**agent_settings, "zendeskTickets": []})
+    request(ticket_api, workload, expected=403, payload=target)
+    decide(pending, "approve", expected=409)
+    require(len(provider.writes) == 2, "An approval survived removing the ticket from the agent's permissions.")
+    request(api + "/agents", operator, payload=scoped_settings)

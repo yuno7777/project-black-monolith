@@ -3,6 +3,13 @@
 export const BUSINESS_CURRENCIES = ["USD", "EUR", "GBP", "CAD", "AUD", "JPY"] as const;
 type Currency = typeof BUSINESS_CURRENCIES[number];
 
+const ZENDESK_TARGET = /^zendesk:([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?):([1-9][0-9]{0,17})$/;
+
+export function zendeskTarget(value: unknown) {
+  const match = typeof value === "string" && ZENDESK_TARGET.exec(value);
+  return match && match[0] === value ? { sandbox: match[1], ticket: match[2], recipient: match[0] } : null;
+}
+
 export type BusinessAction =
   | { kind: "refund"; orderId: string; destination: string; amountMinor: number; currency: Currency }
   | { kind: "customer_reply"; recipient: string; body: string; afterRefundId?: string }
