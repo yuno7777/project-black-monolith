@@ -101,12 +101,16 @@ def record(path: Path, tenant: str, decision_id: str, action: dict) -> dict:
 
 
 class ConnectorServer(ThreadingHTTPServer):
-    def __init__(self, port: int, tenant: str, token: str, dispatch: Callable[[str, dict], dict]):
+    def __init__(
+        self, port: int, tenant: str, token: str, dispatch: Callable[[str, dict], dict],
+        *, inspect: Callable[[str], dict] | None = None,
+    ):
         if not TENANT.fullmatch(tenant) or not TOKEN.fullmatch(token):
             raise ValueError("A tenant ID and valid connector bearer credential are required.")
         self.tenant = tenant
         self.authorization = f"Bearer {token}".encode("ascii")
         self.dispatch = dispatch
+        self.inspect = inspect
         super().__init__(("127.0.0.1", port), ConnectorHandler)
 
 
@@ -123,12 +127,15 @@ class ConnectorHandler(BaseHTTPRequestHandler):
     def log_message(self, _format, *_args):
         pass  # Requests can contain sensitive identifiers. Use the private receipt ledger.
 
-    def read_decision(self):
-        if self.path != "/monolith":
-            raise RequestError(404, "Unknown endpoint.")
+    def authorize(self):
         auth = self.headers.get_all("Authorization", [])
         if len(auth) != 1 or not hmac.compare_digest(auth[0].encode("latin1"), self.server.authorization):
             raise RequestError(401, "Invalid credential.")
+
+    def read_decision(self):
+        if self.path != "/monolith":
+            raise RequestError(404, "Unknown endpoint.")
+        self.authorize()
         keys = self.headers.get_all("Idempotency-Key", [])
         if len(keys) != 1 or not canonical_uuid(keys[0]):
             raise RequestError(422, "Expected one UUID as the idempotency key.")
@@ -154,9 +161,21 @@ class ConnectorHandler(BaseHTTPRequestHandler):
             raise RequestError(403, "Wrong tenant.")
         return self.server.dispatch(keys[0], validated_action(data["action"]))
 
+    def read_inspection(self):
+        if self.server.inspect is None:
+            raise RequestError(404, "Unknown endpoint.")
+        self.authorize()
+        return self.server.inspect(self.path)
+
+    def do_GET(self):
+        self.respond(self.read_inspection)
+
     def do_POST(self):
+        self.respond(self.read_decision)
+
+    def respond(self, operation):
         try:
-            result = self.read_decision()
+            result = operation()
             status = 200
         except RequestError as error:
             result, status = {"error": str(error)}, error.status

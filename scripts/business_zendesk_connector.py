@@ -66,13 +66,18 @@ class Zendesk:
             raise RequestError(403, "Reply target is outside the configured Zendesk ticket allowlist.")
         return int(match["ticket"])
 
-    def send(self, ticket_id: int, decision_id: str, action: dict, digest: str) -> str:
-        path = f"/api/v2/tickets/{ticket_id}.json"
-        ticket = self.request(path).get("ticket")
+    def read_ticket(self, ticket_id: int) -> dict:
+        if ticket_id not in self.tickets:
+            raise RequestError(403, "Ticket is outside the configured Zendesk allowlist.")
+        ticket = self.request(f"/api/v2/tickets/{ticket_id}.json").get("ticket")
         if (not isinstance(ticket, dict) or ticket.get("id") != ticket_id
                 or not isinstance(ticket.get("updated_at"), str) or not ticket["updated_at"]):
             raise RequestError(503, "Zendesk did not return the expected ticket revision.")
-        result = self.request(path, {"ticket": {
+        return ticket
+
+    def send(self, ticket_id: int, decision_id: str, action: dict, digest: str) -> str:
+        ticket = self.read_ticket(ticket_id)
+        result = self.request(f"/api/v2/tickets/{ticket_id}.json", {"ticket": {
             "safe_update": True,
             "updated_stamp": ticket["updated_at"],
             "comment": {"body": action["body"], "public": True},
@@ -191,18 +196,53 @@ class DispatchLedger:
                                   (self.tenant, decision_id)).fetchone()
         return {"id": decision_id, "status": resolved[0], "reference": resolved[1]}
 
-    def reconcile(self, decision_id: str) -> dict | None:
+    def receipt(self, decision_id: str, action_digest: str | None = None) -> dict | None:
         with closing(sqlite3.connect(self.path)) as db:
             row = db.execute("select recipient,digest,status,reference from zendesk_dispatch where tenant=? and id=?",
                              (self.tenant, decision_id)).fetchone()
         if not row:
             raise RequestError(404, "Unknown local decision.")
         target, digest, status, reference = row
+        if action_digest is not None and digest != action_digest:
+            raise RequestError(409, "The requested action differs from the dispatch claim.")
         if reference:
             return {"id": decision_id, "status": status, "reference": reference}
         ticket = self.zendesk.ticket_for({"kind": "customer_reply", "recipient": target, "body": ""})
         reference = self.zendesk.find(ticket, target, decision_id, digest)
-        return self.finish(decision_id, "succeeded", reference) if reference else None
+        return {"id": decision_id, "status": "succeeded", "reference": reference} if reference else None
+
+    def reconcile(self, decision_id: str) -> dict | None:
+        receipt = self.receipt(decision_id)
+        if receipt and receipt["status"] == "succeeded":
+            return self.finish(decision_id, "succeeded", receipt["reference"])
+        return receipt
+
+    def inspect(self, path: str) -> dict:
+        parsed = urllib.parse.urlsplit(path)
+        if parsed.path != "/monolith" or parsed.scheme or parsed.netloc or parsed.fragment:
+            raise RequestError(404, "Unknown endpoint.")
+        fields = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+        try:
+            if set(fields) == {"operation", "ticket"} and fields["operation"] == ["check"]:
+                tickets = fields["ticket"]
+                if len(tickets) == 1 and re.fullmatch(r"[1-9][0-9]{0,17}", tickets[0]):
+                    self.zendesk.read_ticket(int(tickets[0]))
+                    return {"sandbox": self.zendesk.subdomain, "ticket": tickets[0]}
+            if set(fields) == {"operation", "id", "digest"} and fields["operation"] == ["receipt"]:
+                ids, digests = fields["id"], fields["digest"]
+                if len(ids) == len(digests) == 1 and canonical_uuid(ids[0]) and re.fullmatch(r"[a-f0-9]{64}", digests[0]):
+                    try:
+                        receipt = self.receipt(ids[0], digests[0])
+                    except RequestError as error:
+                        if error.status != 404:
+                            raise
+                        receipt = None
+                    if receipt and receipt["status"] == "succeeded":
+                        return receipt
+                    return {"id": ids[0], "status": "unresolved"}
+        except urllib.error.HTTPError as error:
+            raise RequestError(503, "Zendesk could not verify this request.") from error
+        raise RequestError(422, "Invalid Zendesk inspection request.")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -232,7 +272,7 @@ def main(argv: list[str] | None = None) -> int:
         if not 1 <= args.port <= 65535:
             parser.error("Port must be between 1 and 65535.")
         token = os.environ.get("MONOLITH_ZENDESK_CONNECTOR_TOKEN", "")
-        with ConnectorServer(args.port, args.tenant, token, ledger.dispatch) as server:
+        with ConnectorServer(args.port, args.tenant, token, ledger.dispatch, inspect=ledger.inspect) as server:
             print(f"Zendesk connector listening at http://127.0.0.1:{args.port}/monolith", flush=True)
             server.serve_forever()
     except KeyboardInterrupt:

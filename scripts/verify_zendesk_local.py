@@ -22,6 +22,8 @@ def exercise(env, logs, port):
     tenant = "zendesk-" + secrets.token_hex(6)
     agent = "support-pilot"
     token, operator, connector_token = (secrets.token_urlsafe(32) for _ in range(3))
+    analyst = secrets.token_urlsafe(32)
+    outsider = secrets.token_urlsafe(32)
     operator_headers = {"Authorization": "Bearer " + operator}
     provider = ZendeskFixture()
     zendesk = Zendesk("pilot-sandbox", "zendesk-token-for-testing", {TICKET})
@@ -30,41 +32,63 @@ def exercise(env, logs, port):
     runner = Runner(logs)
     dashboard = ROOT / "dashboard"
     base = f"http://127.0.0.1:{port}"
-    with ConnectorServer(0, tenant, connector_token, ledger.dispatch) as server:
+    with ConnectorServer(0, tenant, connector_token, ledger.dispatch, inspect=ledger.inspect) as server:
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
         try:
             settings = {
                 "MONOLITH_DISABLE_AUTH": "false",
                 "MONOLITH_TENANT_ID": tenant,
-                "OPERATOR_TOKENS_JSON": json.dumps({"reviewer": {"token": operator, "role": "admin", "tenant_id": tenant}}),
+                "OPERATOR_TOKENS_JSON": json.dumps({
+                    "reviewer": {"token": operator, "role": "admin", "tenant_id": tenant},
+                    "finance": {"token": analyst, "role": "analyst", "tenant_id": tenant},
+                    "outsider": {"token": outsider, "role": "analyst", "tenant_id": tenant + "-other"},
+                }),
                 "MONOLITH_WORKLOAD_GRANTS_JSON": json.dumps([{
                     "agent_id": agent, "session_id": "pilot", "token_sha256": hashlib.sha256(token.encode()).hexdigest(),
                 }]),
-                "MONOLITH_BUSINESS_REVIEWERS_JSON": json.dumps([{"tenant": tenant, "actor": "reviewer", "teams": ["support"]}]),
+                "MONOLITH_BUSINESS_REVIEWERS_JSON": json.dumps([
+                    {"tenant": tenant, "actor": "reviewer", "teams": ["support"]},
+                    {"tenant": tenant, "actor": "finance", "teams": ["finance"]},
+                    {"tenant": tenant + "-other", "actor": "outsider", "teams": ["support"]},
+                ]),
                 "MONOLITH_BUSINESS_CONNECTORS_JSON": json.dumps([{
-                    "tenant": tenant, "url": f"http://127.0.0.1:{server.server_port}/monolith", "token": connector_token,
+                    "tenant": tenant, "provider": "zendesk", "url": f"http://127.0.0.1:{server.server_port}/monolith",
+                    "token": connector_token,
                 }]),
             }
             process = runner.start("dashboard", ["node", str(dashboard / "node_modules/next/dist/bin/next"),
                                    "start", "-H", "127.0.0.1", "-p", str(port)], dashboard, env | settings)
             wait_health(base + "/api/ingest", process)
-            run_workflow(base + "/api/business", agent, token, operator_headers, ledger, provider, logs)
+            run_workflow(base + "/api/business", agent, token, operator_headers, ledger, provider, logs,
+                         analyst={"Authorization": "Bearer " + analyst}, outsider={"Authorization": "Bearer " + outsider})
         finally:
             runner.close()
             server.shutdown()
             thread.join()
-    print("Verified Zendesk exact reply, denial, replay refusal and reconciliation using the dashboard and local API fixture.")
+    print("Verified Zendesk setup, exact reply, denial, replay refusal and dashboard recovery against the local API fixture.")
 
 
-def run_workflow(api, agent, token, operator, ledger, provider, logs):
-    request(api + "/agents", operator, payload={
-        "agentId": agent, "owner": "Support", "allowedKinds": ["customer_reply"], "paused": False, "practiceOnly": False,
-    })
+def run_workflow(api, agent, token, operator, ledger, provider, logs, *, analyst, outsider):
+    setup = {"operation": "check", "ticket": str(TICKET)}
+    request(api + "/zendesk", analyst, expected=403, payload=setup)
+    request(api + "/zendesk", operator, expected=422, payload={**setup, "ticket": "43"})
+    checked = request(api + "/zendesk", operator, payload=setup)
+    require(checked == {"sandbox": "pilot-sandbox", "ticket": str(TICKET), "recipient": REPLY["recipient"]},
+            "Setup must return the verified allowlisted ticket.")
+    preview = request(api + "/practice", operator, payload={"templateId": "support", "action": REPLY})
+    require(preview["ok"] and preview["reviewerTeam"] == "support" and not provider.writes,
+            "Setup and practice must leave the provider unchanged.")
+    settings = {"agentId": agent, "owner": "Support", "allowedKinds": ["customer_reply"],
+                "paused": False, "practiceOnly": False}
+    request(api + "/agents", operator, payload=settings)
+    request(api + "/agents", operator, expected=409, payload={**settings, "practiceOnly": True, "createOnly": True})
+
+    interrupted_reply = {**REPLY, "body": "Synthetic café reply.\nThanks!"}
 
     def propose():
         return request(api + "/proposals", {"X-Monolith-Workload-Token": token}, expected=202, payload={
-            "requestId": str(uuid4()), "caseId": "synthetic-" + uuid4().hex, "templateId": "support", "action": REPLY,
+            "requestId": str(uuid4()), "caseId": "synthetic-" + uuid4().hex, "templateId": "support", "action": interrupted_reply,
         })["decision"]
 
     def decide(row, decision, expected=200, **kwargs):
@@ -122,11 +146,24 @@ def run_workflow(api, agent, token, operator, ledger, provider, logs):
     lost = decide(interrupted, "approve")
     require(lost["status"] == "uncertain", "A lost Zendesk acknowledgment must leave the decision uncertain.")
     decide(interrupted, "approve", expected=409)
-    receipt = ledger.reconcile(interrupted["id"])
-    require(receipt is not None and receipt["reference"] == "zendesk-ticket-42-comment-52",
+    recovery = {"operation": "receipt", "id": interrupted["id"], "digest": interrupted["digest"]}
+    request(api + "/zendesk", analyst, expected=403, payload=recovery)
+    request(api + "/zendesk", outsider, expected=404, payload=recovery)
+    request(api + "/zendesk", operator, expected=409, payload={**recovery, "digest": "0" * 64})
+    receipt = request(api + "/zendesk", operator, payload=recovery)
+    require(receipt["reference"] == "zendesk-ticket-42-comment-52",
             "Read-only reconciliation could not find the provider receipt.")
-    resolved = decide(interrupted, "confirm", note=f"Verified provider receipt {receipt['reference']}")
-    require(resolved["status"] == "succeeded", "Dashboard did not record the reconciliation.")
+    row = request(api + "?id=" + interrupted["id"], operator)["decisions"][0]
+    require(row["status"] == "uncertain" and row["reference"] is None, "Receipt lookup changed the decision.")
+    # Confirmation checks the audit again. An ambiguous audit cannot resolve a decision.
+    provider.receipts.append(provider.receipts[-1])
+    confirm = {**recovery, "operation": "confirm"}
+    request(api + "/zendesk", operator, expected=409, payload=confirm)
+    provider.receipts.pop()
+    resolved = request(api + "/zendesk", operator, payload=confirm)["decision"]
+    require(resolved["status"] == "succeeded" and resolved["reference"] == receipt["reference"],
+            "Dashboard did not record the provider receipt.")
+    request(api + "/zendesk", operator, expected=409, payload=confirm)
     expected = verify_zendesk_pilot.reply("pilot-sandbox", TICKET, state["marker"], "approved")
-    require([item["comment"]["body"] for item in provider.writes] == [expected["body"], REPLY["body"]],
+    require([item["comment"]["body"] for item in provider.writes] == [expected["body"], interrupted_reply["body"]],
             "Zendesk received an extra or changed write.")

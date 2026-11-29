@@ -60,7 +60,7 @@ async function invalidate(db: PoolClient, tenant: string, actor: string, agent?:
     [tenant, agent ?? null, actor]);
 }
 
-export type AgentSettings = {agentId: string; owner: string; allowedKinds: BusinessActionKind[]; paused: boolean; practiceOnly?: boolean};
+export type AgentSettings = {agentId: string; owner: string; allowedKinds: BusinessActionKind[]; paused: boolean; practiceOnly?: boolean; createOnly?: boolean};
 export function saveBusinessAgent(tenant: string, actor: string, input: AgentSettings) {
   const kinds = new Set<string>(BUSINESS_TEMPLATES.flatMap(t => [...t.actionKinds]));
   if (typeof input.agentId !== "string" || !ID.test(input.agentId) || typeof input.owner !== "string" || !input.owner.trim() ||
@@ -75,8 +75,13 @@ export function saveBusinessAgent(tenant: string, actor: string, input: AgentSet
     const result = await db.query(`insert into monolith.business_agents as a (tenant_id,agent_id,owner,allowed_kinds,paused,practice_only)
       values ($1,$2,$3,$4,$5,$6) on conflict (tenant_id,agent_id) do update
       set owner=excluded.owner,allowed_kinds=excluded.allowed_kinds,paused=excluded.paused,practice_only=excluded.practice_only,updated_at=clock_timestamp()
-      where (a.owner,a.allowed_kinds,a.paused,a.practice_only) is distinct from (excluded.owner,excluded.allowed_kinds,excluded.paused,excluded.practice_only)
-      returning agent_id`, [tenant, input.agentId, input.owner.trim(), [...input.allowedKinds].sort(), input.paused,input.practiceOnly ?? true]);
+      where not $7 and (a.owner,a.allowed_kinds,a.paused,a.practice_only)
+        is distinct from (excluded.owner,excluded.allowed_kinds,excluded.paused,excluded.practice_only)
+      returning agent_id`, [tenant, input.agentId, input.owner.trim(), [...input.allowedKinds].sort(),
+        input.paused, input.practiceOnly ?? true, input.createOnly ?? false]);
+    if (input.createOnly && !result.rowCount) {
+      throw new TriageError(409, "This agent already exists. Open its permissions to make changes.");
+    }
     if (result.rowCount) {
       await invalidate(db, tenant, actor, input.agentId);
       await audit(db, tenant, actor, "agent_updated", input.agentId);
@@ -168,8 +173,33 @@ export function practiceBusinessAction(workload: Workload, input: {templateId: B
 
 type Review = {
   id: string; digest: string; decision: "approve" | "deny" | "request_changes" | "confirm" | "not_applied"; note?: string;
+  providerReference?: string;
 };
 export type DispatchOutcome = {status: "succeeded" | "failed" | "uncertain"; reference?: string};
+
+function requireReviewTarget(row: BusinessDecision | undefined, teams: string[], digest: string): asserts row is BusinessDecision {
+  if (!row) throw new TriageError(404, "decision not found");
+  if (!teams.includes(row.reviewer_team)) throw new TriageError(403, "reviewer team does not match the policy");
+  if (row.digest !== digest) throw new TriageError(409, "proposal does not match the review");
+}
+
+function requireUncertain(row: BusinessDecision & { stranded: boolean }) {
+  if (row.status !== "uncertain" && !(row.status === "dispatching" && row.stranded)) {
+    throw new TriageError(409, "only an uncertain or interrupted action may be reconciled");
+  }
+}
+
+export function businessRecoveryAction(tenant: string, teams: string[], id: string, digest: string) {
+  return withTenantDb(tenant, async db => {
+    const { rows } = await db.query<BusinessDecision & { stranded: boolean }>(`select *,
+      reviewed_at<clock_timestamp()-interval '1 minute' as stranded
+      from monolith.business_decisions where tenant_id=$1 and id=$2`, [tenant,id]);
+    const row = rows[0];
+    requireReviewTarget(row, teams, digest);
+    requireUncertain(row);
+    return row.action;
+  });
+}
 
 export async function reviewBusinessAction(tenant: string, actor: string, teams: string[], input: Review,
   dispatch: (id: string, action: BusinessAction) => Promise<DispatchOutcome>) {
@@ -186,16 +216,12 @@ export async function reviewBusinessAction(tenant: string, actor: string, teams:
       expires_at<=clock_timestamp() as expired, reviewed_at<clock_timestamp()-interval '1 minute' as stranded
       from monolith.business_decisions where tenant_id=$1 and id=$2 for update`, [tenant,input.id]);
     const row = rows[0];
-    if (!row) throw new TriageError(404, "decision not found");
-    if (!teams.includes(row.reviewer_team)) throw new TriageError(403, "reviewer team does not match the policy");
-    if (row.digest !== input.digest) throw new TriageError(409, "proposal does not match the review");
+    requireReviewTarget(row, teams, input.digest);
     if (reconcile) {
-      if (row.status !== "uncertain" && !(row.status === "dispatching" && row.stranded)) {
-        throw new TriageError(409, "only an uncertain or interrupted action may be reconciled");
-      }
+      requireUncertain(row);
       const status = input.decision === "confirm" ? "succeeded" : "failed";
-      const result = await db.query<BusinessDecision>(`update monolith.business_decisions set status=$3
-        where tenant_id=$1 and id=$2 returning *`, [tenant,input.id,status]);
+      const result = await db.query<BusinessDecision>(`update monolith.business_decisions set status=$3,reference=coalesce($4, reference)
+        where tenant_id=$1 and id=$2 returning *`, [tenant,input.id,status,input.providerReference ?? null]);
       await audit(db, tenant, actor, `reconciled_${status}`, input.note!.trim(), input.id);
       return result.rows[0];
     }

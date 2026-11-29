@@ -26,19 +26,25 @@ only its Monolith workload grant. The connector holds the Zendesk OAuth token.
    ```
 
 3. In the dashboard's `MONOLITH_BUSINESS_CONNECTORS_JSON`, configure the same
-   tenant, local endpoint and the **connector** bearer token. Restart the
+   tenant, local endpoint and the **connector** bearer token. Set the provider
+   to `zendesk` to enable the dashboard setup and recovery checks. Restart the
    dashboard after changing its environment. The connector listens on
    loopback. Run it on the same host as the native dashboard, or connect to
    it through an HTTPS service accessible to the dashboard container.
 
    ```json
-   [{"tenant":"tenant-a","url":"http://127.0.0.1:4178/monolith","token":"REPLACE_WITH_CONNECTOR_BEARER_TOKEN"}]
+   [{"tenant":"tenant-a","provider":"zendesk","url":"http://127.0.0.1:4178/monolith","token":"REPLACE_WITH_CONNECTOR_BEARER_TOKEN"}]
    ```
 
-4. Register the support agent with the **Send customer reply** permission.
-   Assign a reviewer to the default support team and use practice mode first.
-   The business setup guide covers workload credentials and reviewer roles.
-   [Business control center](BUSINESS_CONTROL_CENTER.md#set-up-a-team)
+4. Sign in as a workspace admin and open **Business workspace → Connector
+   setup**. Enter an allowlisted synthetic ticket ID and select **Check ticket**.
+   A successful check confirms read access to that ticket. Enter a synthetic
+   reply and select **Preview approval route** to see its review team.
+5. Select **Add a support agent** to open a practice-only registration with
+   **Send customer reply** selected. Use the agent ID from the workload grant.
+   Assign a reviewer to the team shown in the preview. After rehearsal, an
+   admin can edit the agent's permissions to enable live proposals.
+   [Workload credentials and reviewer roles](BUSINESS_CONTROL_CENTER.md#set-up-a-team)
 
 ## Rehearse a support reply
 
@@ -96,9 +102,17 @@ re-enabling the connector. [Recovery procedure](BUSINESS_CONTROL_CENTER.md#recov
 The connector stores a dispatch claim before contacting Zendesk, so an
 interrupted request cannot cause a second send for the same decision ID.
 Zendesk records the Monolith decision ID and exact action digest as audit
-metadata when it accepts a reply. The following command checks the ticket's
-audit history for one matching public comment. It performs read-only provider
-requests and updates the local receipt if it finds a match.
+metadata when it accepts a reply.
+
+In the **Decision inbox**, select **Uncertain outcome**. On the decision,
+select **Check for receipt**. When Zendesk confirms one exact reply, select
+**Record confirmed reply**. The dashboard checks the provider receipt again
+and records its reference and the reviewer in the decision history. Both
+actions use read-only provider requests.
+
+If the dashboard cannot find a unique match, leave the decision uncertain
+and investigate the ticket. For terminal access, the following command checks
+the same ticket audits and saves a matching receipt in the connector ledger.
 
 ```sh
 python3 scripts/business_zendesk_connector.py \
