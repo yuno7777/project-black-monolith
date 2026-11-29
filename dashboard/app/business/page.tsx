@@ -6,14 +6,15 @@ import OperatorBadge from "../components/OperatorBadge";
 import { Rail } from "../components/Sidebar";
 import ThemeToggle from "../components/ThemeToggle";
 import { AgentDirectory } from "./AgentDirectory";
+import { CaseInbox } from "./CaseInbox";
 import { DecisionInbox, type Filter } from "./DecisionInbox";
 import { PolicyPractice } from "./PolicyPractice";
 import { ZendeskSetup } from "./ZendeskSetup";
 import { businessRequest, type Save } from "./business-ui";
 import "./business.css";
 
-type Workspace = BusinessWorkspace & { operator: { role: string; teams: string[] } };
-const sections = ["Decision inbox", "Agents", "Policies & practice", "Connector setup", "Activity & reports"] as const;
+type Workspace = BusinessWorkspace & { operator: { actor: string; role: string; teams: string[] } };
+const sections = ["Decision inbox", "Cases", "Agents", "Policies & practice", "Connector setup", "Activity & reports"] as const;
 
 export default function BusinessPage() {
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
@@ -90,6 +91,7 @@ export default function BusinessPage() {
             <DecisionInbox decisions={workspace.decisions} operator={workspace.operator} filter={filter} setFilter={openCases} search={search} setSearch={setSearch} busy={busy || loadingPage} save={save} />
             {workspace.next && <button className="ghost-btn" disabled={busy || loadingPage} onClick={() => void loadOlder("decisions")}>Load older decisions</button>}
           </>}
+          {section === "Cases" && <CaseInbox operator={workspace.operator} revision={revision} busy={busy} save={save} />}
           {section === "Agents" && <AgentDirectory agents={workspace.agents} admin={workspace.operator.role === "admin"} busy={busy} save={save} startSupportAgent={startSupportAgent} />}
           {section === "Connector setup" && workspace.operator.role === "admin" && <ZendeskSetup openAgents={() => {
             setStartSupportAgent(true);

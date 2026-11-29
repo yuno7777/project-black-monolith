@@ -11,7 +11,7 @@ const options: Record<Filter, string> = {
 type Decision = BusinessWorkspace["decisions"][number];
 type Choice = "approve" | "deny" | "request_changes" | "confirm" | "not_applied";
 
-function DecisionReview({ item, busy, save, canReview }: { item: Decision; busy: boolean; save: Save; canReview: boolean }) {
+export function DecisionReview({ item, busy, save, canReview }: { item: Decision; busy: boolean; save: Save; canReview: boolean }) {
   const [note, setNote] = useState("");
   const [choice, setChoice] = useState<Choice | null>(null);
   const confirming = choice === "confirm" || choice === "not_applied";

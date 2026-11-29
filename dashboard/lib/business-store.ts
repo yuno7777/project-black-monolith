@@ -272,10 +272,76 @@ export async function reviewBusinessAction(tenant: string, actor: string, teams:
   });
 }
 
-type WorkspacePage = {before?: string; activityBefore?: string; status?: string; id?: string};
+export type BusinessCase = {
+  case_id: string; template_id: BusinessTemplateId; assignee: string | null;
+  pending: number; uncertain: number; can_claim: boolean; recipient: string | null;
+};
+
+const caseFilters = ["all", "unassigned", "mine", "needs_review", "uncertain"];
+
+export function businessCases(tenant: string, actor: string, teams: string[], filter: string, search: string, after?: string) {
+  if (!caseFilters.includes(filter) || search.length > 128 || search.includes("\0") || (after !== undefined && !ID.test(after))) {
+    throw new TriageError(422, "invalid case filter or cursor");
+  }
+  return withTenantDb(tenant, async db => {
+    const { rows } = await db.query<BusinessCase>(`select c.case_id,c.template_id,c.assignee,
+        counts.pending,counts.uncertain,counts.can_claim,latest.recipient
+      from monolith.business_cases c
+      cross join lateral (
+        select count(*) filter(where status='pending' and expires_at>now())::integer as pending,
+          count(*) filter(where status='uncertain' or
+            (status='dispatching' and reviewed_at<now()-interval '1 minute'))::integer as uncertain,
+          coalesce(bool_or(reviewer_team=any($3::text[])),false) as can_claim
+        from monolith.business_decisions d where d.tenant_id=c.tenant_id and d.case_id=c.case_id
+      ) counts
+      left join lateral (
+        select action->>'recipient' as recipient from monolith.business_decisions d
+        where d.tenant_id=c.tenant_id and d.case_id=c.case_id
+        order by created_at desc,id desc limit 1
+      ) latest on true
+      where c.tenant_id=$1 and ($6::text is null or c.case_id>$6)
+        and ($5='' or strpos(lower(c.case_id),lower($5))>0 or strpos(lower(latest.recipient),lower($5))>0)
+        and case $4 when 'all' then true when 'unassigned' then c.assignee is null
+          when 'mine' then c.assignee=$2 when 'needs_review' then counts.pending>0
+          when 'uncertain' then counts.uncertain>0 end
+      order by c.case_id limit 26`, [tenant,actor,teams,filter,search,after ?? null]);
+    return { cases: rows.slice(0, 25), next: rows.length > 25 ? rows[24].case_id : null };
+  });
+}
+
+export function assignBusinessCase(tenant: string, actor: string, teams: string[], admin: boolean,
+  caseId: string, operation: "claim" | "release") {
+  if (!ID.test(caseId)) throw new TriageError(422, "invalid case identifier");
+  return withTenantDb(tenant, async db => {
+    const { rows: [row] } = await db.query<{assignee: string | null}>(`select assignee
+      from monolith.business_cases where tenant_id=$1 and case_id=$2 for update`, [tenant,caseId]);
+    if (!row) throw new TriageError(404, "case not found");
+    if (operation === "claim" && row.assignee && row.assignee !== actor) {
+      throw new TriageError(409, "another reviewer already owns this case");
+    }
+    if (operation === "release" && row.assignee !== actor && !admin) {
+      throw new TriageError(403, "only the owner or an admin can release this case");
+    }
+    const { rows: [decision] } = await db.query<{id: string}>(`select id from monolith.business_decisions
+      where tenant_id=$1 and case_id=$2 and (not $3 or reviewer_team=any($4::text[]))
+      order by created_at desc,id desc limit 1`, [tenant,caseId,operation === "claim",teams]);
+    if (!decision) throw new TriageError(403, "case reviewer team membership is required");
+    const assignee = operation === "claim" ? actor : null;
+    if (assignee !== row.assignee) {
+      await db.query("update monolith.business_cases set assignee=$3 where tenant_id=$1 and case_id=$2",
+        [tenant,caseId,assignee]);
+      await audit(db, tenant, actor, operation === "claim" ? "case_claimed" : "case_released",
+        operation === "claim" ? caseId : `${caseId} released from ${row.assignee}`, decision.id);
+    }
+    return { caseId, assignee };
+  });
+}
+
+type WorkspacePage = {before?: string; activityBefore?: string; status?: string; id?: string; caseId?: string};
 
 export function businessWorkspace(tenant: string, page: WorkspacePage = {}) {
   if ([page.before,page.activityBefore,page.id].some(value => value !== undefined && !UUID.test(value)) ||
+      (page.caseId !== undefined && !ID.test(page.caseId)) ||
       (page.status !== undefined && !["pending","dispatching","denied","changes_requested","succeeded","failed",
         "uncertain","expired","stale","revoked","needs_review"].includes(page.status))) {
     throw new TriageError(422, "invalid decision status or cursor");
@@ -294,11 +360,15 @@ export function businessWorkspace(tenant: string, page: WorkspacePage = {}) {
         select created_at,id from monolith.business_decisions where tenant_id=$1 and id=$2))
         and ($3::text is null or effective_status=$3 or ($3='needs_review' and effective_status in ('pending','uncertain')))
         and ($4::uuid is null or d.id=$4)
-      order by d.created_at desc,d.id desc limit 51`, [tenant,page.before ?? null,page.status ?? null,page.id ?? null]);
+        and ($5::text is null or d.case_id=$5)
+      order by d.created_at desc,d.id desc limit 51`, [tenant,page.before ?? null,page.status ?? null,page.id ?? null,page.caseId ?? null]);
     const activity = await db.query<Activity>(`select * from monolith.business_activity a where tenant_id=$1
       and ($2::uuid is null or (a.created_at,a.id)<(
         select created_at,id from monolith.business_activity where tenant_id=$1 and id=$2))
-      order by created_at desc,id desc limit 101`, [tenant,page.activityBefore ?? null]);
+      and ($3::text is null or exists (
+        select 1 from monolith.business_decisions d
+        where d.tenant_id=a.tenant_id and d.id=a.decision_id and d.case_id=$3))
+      order by created_at desc,id desc limit 101`, [tenant,page.activityBefore ?? null,page.caseId ?? null]);
     const report = await db.query<Report>(`select
       count(*) filter(where status='pending' and expires_at>now())::integer as pending,
       count(*) filter(where status='expired' or (status='pending' and expires_at<=now()))::integer as overdue,

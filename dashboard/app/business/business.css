@@ -38,3 +38,5 @@
 .biz-timeline li { padding: 12px 0; border-bottom: 1px solid var(--line); font-size: 13px; gap: 4px; }
 .biz-timeline button, .biz-panel > button { justify-self: start; }
 @media (max-width: 600px) { .biz-fields div { grid-template-columns: 1fr; gap: 4px; } }
+
+.biz-case-id { overflow-wrap: anywhere; min-width: 0; }

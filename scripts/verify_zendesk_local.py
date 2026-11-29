@@ -5,6 +5,7 @@ import io
 import json
 import secrets
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 from uuid import uuid4
@@ -14,7 +15,7 @@ from business_practice_connector import ConnectorServer
 from business_zendesk_connector import DispatchLedger, Zendesk
 from fixtures.zendesk_fixture import REPLY, TICKET, ZendeskFixture
 from run_local_demo import ROOT, Runner, wait_health
-from verify_github_pilot import request, require
+from verify_github_pilot import VerificationError, request, require
 
 
 def exercise(env, logs, port):
@@ -24,6 +25,7 @@ def exercise(env, logs, port):
     token, operator, connector_token = (secrets.token_urlsafe(32) for _ in range(3))
     analyst = secrets.token_urlsafe(32)
     outsider = secrets.token_urlsafe(32)
+    peer = secrets.token_urlsafe(32)
     operator_headers = {"Authorization": "Bearer " + operator}
     provider = ZendeskFixture()
     zendesk = Zendesk("pilot-sandbox", "zendesk-token-for-testing", {TICKET})
@@ -42,6 +44,7 @@ def exercise(env, logs, port):
                 "OPERATOR_TOKENS_JSON": json.dumps({
                     "reviewer": {"token": operator, "role": "admin", "tenant_id": tenant},
                     "finance": {"token": analyst, "role": "analyst", "tenant_id": tenant},
+                    "peer": {"token": peer, "role": "analyst", "tenant_id": tenant},
                     "outsider": {"token": outsider, "role": "analyst", "tenant_id": tenant + "-other"},
                 }),
                 "MONOLITH_WORKLOAD_GRANTS_JSON": json.dumps([{
@@ -50,6 +53,7 @@ def exercise(env, logs, port):
                 "MONOLITH_BUSINESS_REVIEWERS_JSON": json.dumps([
                     {"tenant": tenant, "actor": "reviewer", "teams": ["support"]},
                     {"tenant": tenant, "actor": "finance", "teams": ["finance"]},
+                    {"tenant": tenant, "actor": "peer", "teams": ["support"]},
                     {"tenant": tenant + "-other", "actor": "outsider", "teams": ["support"]},
                 ]),
                 "MONOLITH_BUSINESS_CONNECTORS_JSON": json.dumps([{
@@ -61,7 +65,8 @@ def exercise(env, logs, port):
                                    "start", "-H", "127.0.0.1", "-p", str(port)], dashboard, env | settings)
             wait_health(base + "/api/ingest", process)
             run_workflow(base + "/api/business", agent, token, operator_headers, ledger, provider, logs,
-                         analyst={"Authorization": "Bearer " + analyst}, outsider={"Authorization": "Bearer " + outsider})
+                         analyst={"Authorization": "Bearer " + analyst}, outsider={"Authorization": "Bearer " + outsider},
+                         peer={"Authorization": "Bearer " + peer})
         finally:
             runner.close()
             server.shutdown()
@@ -69,7 +74,7 @@ def exercise(env, logs, port):
     print("Verified Zendesk setup, exact reply, denial, replay refusal and dashboard recovery against the local API fixture.")
 
 
-def run_workflow(api, agent, token, operator, ledger, provider, logs, *, analyst, outsider):
+def run_workflow(api, agent, token, operator, ledger, provider, logs, *, analyst, outsider, peer):
     setup = {"operation": "check", "ticket": str(TICKET)}
     request(api + "/zendesk", analyst, expected=403, payload=setup)
     request(api + "/zendesk", operator, expected=422, payload={**setup, "ticket": "43"})
@@ -119,6 +124,29 @@ def run_workflow(api, agent, token, operator, ledger, provider, logs, *, analyst
     approved, denied = (state["decisions"][scenario] for scenario in ("approved", "denied"))
     interrupted = propose()
     require(not provider.writes, "Drafting a reply wrote to the provider.")
+    case_id = f"zendesk-pilot-{TICKET}"
+    assignment = {"caseId": case_id, "operation": "claim"}
+    queue = request(api + "/cases?filter=unassigned&search=zendesk-pilot", operator)
+    require(len(queue["cases"]) == 1 and queue["cases"][0]["pending"] == 2, "Related drafts did not share one case.")
+    request(api + "/cases", analyst, expected=403, payload=assignment)
+    request(api + "/cases", outsider, expected=404, payload=assignment)
+    require(not request(api + "/cases", outsider)["cases"], "A different tenant can see the case queue.")
+    # Both eligible reviewers race for the same case. Only one claim can commit.
+    def claim(auth):
+        try:
+            return request(api + "/cases", auth, payload=assignment)["assignee"]
+        except VerificationError as error:
+            require("received 409" in str(error), str(error))
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(claim, [operator, peer]))
+    require(outcomes.count(None) == 1, "Concurrent claims must yield one owner and one conflict.")
+    owner = next(outcome for outcome in outcomes if outcome)
+    owner_auth = operator if owner == "reviewer" else peer
+    mine = request(api + "/cases?filter=mine", owner_auth)["cases"]
+    require(len(mine) == 1 and mine[0]["assignee"] == owner, "The winning reviewer cannot find their case.")
+    request(api + "/cases", analyst, expected=403, payload={**assignment, "operation": "release"})
     confirmed = decide(approved, "approve")
     require(confirmed["status"] == "succeeded" and confirmed["reference"] == "zendesk-ticket-42-comment-51",
             "Zendesk did not confirm the approved reply.")
@@ -126,6 +154,15 @@ def run_workflow(api, agent, token, operator, ledger, provider, logs, *, analyst
     decide(denied, "deny")
     decide(denied, "approve", expected=409)
     require(len(provider.writes) == 1, "A denied or replayed decision wrote to Zendesk.")
+
+    request(api + "/cases", owner_auth, payload={**assignment, "operation": "release"})
+    history = request(api + "?caseId=" + case_id, operator)
+    require({row["status"] for row in history["decisions"]} == {"succeeded", "denied"} and
+            len(history["decisions"]) == 2, "The case history must show all and only its decisions.")
+    require({"case_claimed", "case_released"} <= {row["event"] for row in history["activity"]} and
+            all(row["decision_id"] in {approved["id"], denied["id"]} for row in history["activity"]),
+            "Case activity must include ownership changes and exclude other cases.")
+    require(not request(api + "/cases?filter=mine", owner_auth)["cases"], "Released case retained its owner.")
 
     status, error = run_cli("check", "--evidence", str(report))
     require(status == 0, error)

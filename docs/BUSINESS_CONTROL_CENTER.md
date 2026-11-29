@@ -186,6 +186,20 @@ Use **All decisions** and search for `case-51` to follow both the refund and
 customer message. The example contributes two confirmed actions when the connector
 has acknowledged both.
 
+## Work from the shared case inbox
+
+Open **Business workspace → Cases** to search by case ID or the latest ticket
+target. Filter for unassigned work, cases assigned to you, pending reviews,
+or uncertain outcomes. **View decisions** opens the case's proposals and
+recent activity, including change requests and ownership changes. A new
+proposal with the same case ID appears in that history.
+
+An eligible reviewer can claim an unassigned case. The owner or a workspace
+admin can release it for another reviewer. Each approval requires membership
+in that decision's assigned reviewer team and confirmation of its exact
+proposed action. The latest Zendesk ticket link appears when the most recent
+decision targets a Zendesk ticket.
+
 ## Implement the customer connector
 
 For a ready-to-run support reply adapter, use the

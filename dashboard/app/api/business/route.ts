@@ -17,6 +17,7 @@ export async function GET(req: Request) {
       activityBefore: search.get("activityBefore") ?? undefined,
       status: search.get("status") ?? undefined,
       id: search.get("id") ?? undefined,
+      caseId: search.get("caseId") ?? undefined,
     });
     return Response.json({ ...workspace, templates: BUSINESS_TEMPLATES,
       operator: { role: operator.role, actor: operator.actor, teams } }, {
