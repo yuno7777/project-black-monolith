@@ -21,6 +21,7 @@ from contextlib import suppress
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+MODEL_TIMEOUT_EXIT = 75
 
 
 def load_env(path: Path, inherited: dict[str, str]) -> dict[str, str]:
@@ -151,6 +152,13 @@ class StepTimeout(subprocess.TimeoutExpired):
         return f"the {self.name} step timed out after {self.timeout} seconds; see {self.log}"
 
 
+class StepFailed(RuntimeError):
+    def __init__(self, name: str, returncode: int, log: Path) -> None:
+        super().__init__(f"{name} failed; see {log}")
+        self.name = name
+        self.returncode = returncode
+
+
 def stop_process(process: subprocess.Popen) -> None:
     """Stop only the owned process tree; never kill arbitrary port listeners."""
     if os.name == "nt":
@@ -223,7 +231,7 @@ class Runner:
             # when the wait gave up, which is a number no operator set.
             raise StepTimeout(name, expired.cmd, timeout, self.logs / f"{name}.log") from expired
         if process.returncode:
-            raise RuntimeError(f"{name} failed; see {self.logs / (name + '.log')}")
+            raise StepFailed(name, process.returncode, self.logs / (name + ".log"))
         return (self.logs / f"{name}.log").read_text(encoding="utf-8")
 
     def close(self) -> None:
@@ -602,6 +610,12 @@ def main() -> int:
         return 0
     except KeyboardInterrupt:
         return 130
+    except StepFailed as error:
+        print(f"Local demo failed: {error}", file=sys.stderr)
+        if (args.backend == "ollama" and error.name in {"protected-agent", "agent-outcomes"}
+                and error.returncode == MODEL_TIMEOUT_EXIT):
+            return MODEL_TIMEOUT_EXIT
+        return 1
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
         print(f"Local demo failed: {error}", file=sys.stderr)
         return 1

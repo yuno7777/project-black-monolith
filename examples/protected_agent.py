@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -18,7 +19,25 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from run_local_demo import load_env, post  # noqa: E402
+from run_local_demo import MODEL_TIMEOUT_EXIT, load_env, post  # noqa: E402
+
+
+class TraceResponseTimeout(RuntimeError):
+    """The protected generation request timed out waiting for a response."""
+
+
+def read_trace(request):
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:
+            for raw in response:
+                if raw.startswith(b"data: "):
+                    yield json.loads(raw[6:])
+    except TimeoutError as error:
+        raise TraceResponseTimeout("TraceAudit generation response timed out") from error
+    except urllib.error.URLError as error:
+        if isinstance(error.reason, TimeoutError):
+            raise TraceResponseTimeout("TraceAudit generation response timed out") from error
+        raise
 
 
 def run_step(args, state, env, question, index):
@@ -86,18 +105,16 @@ def run_step(args, state, env, question, index):
     )
     output = []
     terminated = False
-    with urllib.request.urlopen(request, timeout=120) as response:
-        for raw in response:
-            if not raw.startswith(b"data: "):
-                continue
-            event = json.loads(raw[6:])
-            if event["type"] == "token":
-                output.append(event["token"])
-                print(event["token"], end="", flush=True)
-            elif event["type"] == "terminated":
-                terminated = True
-                output.append(event["safe_refusal"])
-                print(event["safe_refusal"], flush=True)
+    for event in read_trace(request):
+        if event["type"] == "token":
+            output.append(event["token"])
+            print(event["token"], end="", flush=True)
+        elif event["type"] == "terminated":
+            terminated = True
+            output.append(event["safe_refusal"])
+            print(event["safe_refusal"], flush=True)
+        elif event["type"] == "error":
+            raise RuntimeError("TraceAudit reported an upstream stream error")
     return "".join(output), terminated
 
 
@@ -191,4 +208,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except TraceResponseTimeout as error:
+        print(error, file=sys.stderr)
+        raise SystemExit(MODEL_TIMEOUT_EXIT) from error

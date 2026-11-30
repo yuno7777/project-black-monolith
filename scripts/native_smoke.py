@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from generate_secrets import generate
-from run_local_demo import ROOT
+from run_local_demo import MODEL_TIMEOUT_EXIT, ROOT
 
 
 def free_port():
@@ -145,6 +145,8 @@ def main():
                                 ):
                                     tail = tail.replace(value, "<redacted>")
                             print(log.name, tail)
+                if args.backend == "ollama" and result.returncode == MODEL_TIMEOUT_EXIT:
+                    raise SystemExit(MODEL_TIMEOUT_EXIT)
                 raise RuntimeError("Native full-stack smoke failed; see retained demo directory")
             if args.backend == "ollama":
                 for line in result.stdout.splitlines():
