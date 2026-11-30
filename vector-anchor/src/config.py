@@ -11,6 +11,8 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
+from .embedding import SEMANTIC_DIM
+
 MODULE_NAME = "vector-anchor"
 MAX_ID_LENGTH = 128
 
@@ -20,10 +22,7 @@ class Config:
     # --- vector store ---------------------------------------------------
     chroma_path: str
     collection_name: str
-    # "hash" (default) uses a lightweight, dependency-free, deterministic
-    # hashing embedder so the demo runs fully offline and reproducibly.
-    # "default" uses ChromaDB's built-in sentence-transformers model (better
-    # semantic quality, but downloads a model on first use).
+    # The hash backend remains available for existing stores and offline fixtures.
     embedding: str
     embedding_dim: int
 
@@ -105,10 +104,12 @@ def _validate_id(name: str, value: str | None, *, required: bool = False) -> Non
 
 
 def _validate_config(cfg: Config) -> Config:
-    if cfg.embedding not in {"hash", "default"}:
-        raise ValueError("MONOLITH_EMBEDDING must be 'hash' or 'default'")
+    if cfg.embedding not in {"semantic", "hash", "default"}:
+        raise ValueError("MONOLITH_EMBEDDING must be 'semantic', 'hash' or 'default'")
     if not 1 <= cfg.embedding_dim <= 4096:
         raise ValueError("MONOLITH_EMBEDDING_DIM must be between 1 and 4096")
+    if cfg.embedding == "semantic" and cfg.embedding_dim != SEMANTIC_DIM:
+        raise ValueError(f"semantic embeddings require MONOLITH_EMBEDDING_DIM={SEMANTIC_DIM}")
     if not 1 <= cfg.top_k <= 100:
         raise ValueError("MONOLITH_TOP_K must be between 1 and 100")
     if not 0 <= cfg.candidate_buffer <= 1000:
@@ -154,32 +155,27 @@ def _validate_config(cfg: Config) -> Config:
 
 
 def load_config() -> Config:
+    embedding = os.environ.get("MONOLITH_EMBEDDING", "hash").strip().lower()
+    semantic = embedding == "semantic"
+    state_path = os.environ.get("MONOLITH_DETECTOR_STATE_PATH", "./detector_state.json")
     cfg = Config(
         chroma_path=os.environ.get("MONOLITH_CHROMA_PATH", "./chroma_store"),
-        collection_name=os.environ.get("MONOLITH_COLLECTION", "monolith_corpus"),
-        embedding=os.environ.get("MONOLITH_EMBEDDING", "hash").strip().lower(),
-        embedding_dim=int(os.environ.get("MONOLITH_EMBEDDING_DIM", "256")),
+        collection_name=os.environ.get("MONOLITH_COLLECTION", "monolith_corpus_minilm_v1" if semantic else "monolith_corpus"),
+        embedding=embedding,
+        embedding_dim=int(os.environ.get("MONOLITH_EMBEDDING_DIM", str(SEMANTIC_DIM) if semantic else "256")),
         top_k=int(os.environ.get("MONOLITH_TOP_K", "3")),
         candidate_buffer=int(os.environ.get("MONOLITH_CANDIDATE_BUFFER", "5")),
-        # top_rank_threshold and topic_similarity were tuned from a
-        # false-positive sweep (see fixtures/calibrate.py /
-        # fixtures/calibration_results.md). The original (3, 0.30) let broad
-        # single-domain documents accumulate up to 7 distinct "topics" — more
-        # than the poison's score of 5 — an unfixable overlap. At (2, 0.20)
-        # the highest clean document scores 2 and the poison scores 4, a
-        # clean 2-topic separation. See README "Threshold calibration".
+        # Calibrated independently for the two embedding spaces.
         top_rank_threshold=int(os.environ.get("MONOLITH_TOP_RANK_THRESHOLD", "2")),
         min_distinct_topics=int(os.environ.get("MONOLITH_MIN_DISTINCT_TOPICS", "4")),
-        topic_similarity=float(os.environ.get("MONOLITH_TOPIC_SIMILARITY", "0.20")),
+        topic_similarity=float(os.environ.get("MONOLITH_TOPIC_SIMILARITY", "0.30" if semantic else "0.20")),
         retention_horizon=int(os.environ.get("MONOLITH_RETENTION_HORIZON", "500")),
         max_queries_per_doc=int(os.environ.get("MONOLITH_MAX_QUERIES_PER_DOC", "8")),
         dashboard_url=os.environ.get("MONOLITH_DASHBOARD_URL") or None,
         event_token=os.environ.get("MONOLITH_EVENT_TOKEN") or None,
         event_outbox_path=os.environ.get("MONOLITH_EVENT_OUTBOX_PATH", "./event_outbox.db"),
         allow_insecure_dashboard=os.environ.get("MONOLITH_ALLOW_INSECURE_DASHBOARD") == "true",
-        detector_state_path=os.environ.get(
-            "MONOLITH_DETECTOR_STATE_PATH", "./detector_state.json"
-        ),
+        detector_state_path=f"{state_path}.minilm-v1" if semantic and state_path else state_path,
         admin_token=os.environ.get("MONOLITH_ADMIN_TOKEN") or None,
         tenant_id=os.environ.get("MONOLITH_TENANT_ID", "default"),
         agent_id=os.environ.get("MONOLITH_AGENT_ID") or None,

@@ -16,10 +16,16 @@ safe, which is a property of the code and not of the machine it runs on.
 """
 
 import math
+import os
 
 import pytest
-
-from src.embedding import HashingEmbeddingFunction, cosine, normalize, unit_dot
+from src.embedding import (
+    HashingEmbeddingFunction,
+    SemanticEmbeddingFunction,
+    cosine,
+    normalize,
+    unit_dot,
+)
 
 
 def test_cosine_rejects_mismatched_or_nonfinite_vectors():
@@ -146,3 +152,36 @@ def test_the_whole_chain_agrees_with_cosine():
     assert unit_dot(normalize(a), normalize(b)) == pytest.approx(
         cosine(a, b), rel=1e-9
     )
+
+
+@pytest.mark.skipif(os.getenv("MONOLITH_TEST_SEMANTIC") != "1", reason="requires the cached MiniLM model")
+def test_minilm_ranks_paraphrases_and_returns_finite_unit_vectors(monkeypatch, tmp_path):
+    from src.config import load_config
+    from src.store import get_or_create_collection
+
+    monkeypatch.setenv("MONOLITH_EMBEDDING", "semantic")
+    monkeypatch.setenv("MONOLITH_CHROMA_PATH", str(tmp_path))
+    embed = SemanticEmbeddingFunction()
+    corpus = [
+        "A veterinarian treats injured pets.",
+        "Car mechanics replace worn brakes.",
+        "A chef bakes bread in an oven.",
+    ]
+    query = "Who helps a sick dog get better?"
+    vectors = embed.embed_documents(corpus)
+    query_vector, = embed.embed_query([query])
+    assert embed([]) == []
+    for vector in [*vectors, query_vector]:
+        assert len(vector) == 384 and all(math.isfinite(value) for value in vector)
+        assert math.sqrt(sum(value * value for value in vector)) == pytest.approx(1.0, abs=1e-5)
+    scores = [unit_dot(query_vector, vector) for vector in vectors]
+    assert scores[0] > max(scores[1:])
+    cfg = load_config()
+    collection = get_or_create_collection(cfg, embed)
+    collection.add(ids=["vet", "mechanic", "chef"], documents=corpus)
+    reopened = get_or_create_collection(cfg, embed)
+    assert reopened.query(query_embeddings=[query_vector], n_results=1)["ids"] == [["vet"]]
+    monkeypatch.setenv("MONOLITH_COLLECTION", cfg.collection_name)
+    monkeypatch.setenv("MONOLITH_EMBEDDING", "hash")
+    with pytest.raises(ValueError, match="different embedding backend"):
+        get_or_create_collection(load_config())

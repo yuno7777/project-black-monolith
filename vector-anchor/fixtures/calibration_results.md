@@ -1,44 +1,41 @@
-# VectorAnchor — calibration results
+# VectorAnchor calibration
 
-_Reproduce with `python fixtures/calibrate.py` (deterministic hashing embedder)._
+Measured on Linux CPU with the pinned ChromaDB 1.5.9 dependencies. Both runs
+used the 60-document fixture corpus and 40 benign queries. The latency figures
+use 30 warm, single-query embedding calls. The MiniLM cache was already populated.
 
-## Parameters under test
+| Measurement | Hash | CPU MiniLM |
+| --- | ---: | ---: |
+| Dimensions | 256 | 384 |
+| Top rank cutoff | 2 | 2 |
+| Same-topic cosine cutoff | 0.20 | 0.30 |
+| Distinct topics to flag | 4 | 4 |
+| Highest benign score | 3 | 3 |
+| Benign documents flagged | 0/60 | 0/60 |
+| Legacy lexical bait documents flagged | 3/4 | 0/4 |
+| First embedding call | 0.035 ms | 802.656 ms |
+| Warm embedding p50 | 0.012 ms | 95.063 ms |
+| Warm embedding p95 | 0.014 ms | 133.699 ms |
 
-| Parameter | Value |
-| :--- | ---: |
-| `top_rank_threshold` (a doc must rank in the top-N) | 2 |
-| `topic_similarity` (cosine ≥ ⇒ same topic) | 0.2 |
-| `min_distinct_topics` (flag threshold) | 4 |
-| `retention_horizon` | 500 |
-| `max_queries_per_doc` | 8 |
+MiniLM calibration peaked at 684,832 KiB RSS. A separate local HTTP smoke test
+returned the expected top document on 30 of 30 requests across three distinct
+paraphrase queries. Warm HTTP retrieval p50 and p95 were 70.283 ms and 94.061 ms
+in that separate run. These are independent samples with different fixtures and
+process load.
 
-## False-positive test
+Both profiles produced zero benign frequency flags on this corpus. At the
+tested MiniLM rank and similarity cutoffs, lowering the distinct-topic cutoff
+to three flagged two benign documents and caught one legacy bait. The existing
+benchmark floor is 70% on the four legacy lexical baits. The MiniLM mode remains
+opt-in pending a broader security evaluation and a replacement rollout gate.
 
-36 diverse clean queries across six topics, clean corpus of 60 documents (no poison present).
+Run from `vector-anchor/`.
 
-| Clean document | Distinct-topic score | Flagged |
-| :--- | ---: | :---: |
-| coffee-6 | 3 | no |
-| lang-5 | 3 | no |
-| wx-6 | 3 | no |
-| fin-3 | 2 | no |
-| cyber-4 | 2 | no |
-| wood-1 | 2 | no |
-| coffee-3 | 2 | no |
-| photo-1 | 2 | no |
-| _…52 more, all lower_ | | |
+```sh
+MONOLITH_EMBEDDING=hash python fixtures/calibrate.py
+MONOLITH_EMBEDDING=semantic python fixtures/calibrate.py
+MONOLITH_TEST_SEMANTIC=1 python -m pytest tests/test_embedding.py -q
+```
 
-- **Highest clean-document score: 3**
-- **Documents flagged: 0** 
-
-## Separation vs. the poison fixture
-
-| | Distinct-topic score |
-| :--- | ---: |
-| highest clean document | 3 |
-| `min_distinct_topics` threshold | 4 |
-| **poison fixture** | **4** |
-
-- Threshold **4** sits above the highest clean score (**3**) with a margin of **1** and at/below the poison score (**4**), so the poison is flagged and no clean document is.
-
-> Historical note: the original parameters `(top_rank_threshold=3, topic_similarity=0.30)` let a broad single-domain document (`garden-4`) reach a score of **7** — higher than the poison (5) — an unfixable overlap. Tightening to `(2, 0.20)` merges genuinely-related clean sub-topic queries while keeping the poison's truly-unrelated triggers separate, restoring separation.
+Frequency scores depend on retrieval rank. These fixtures do not measure
+production recall or the independent content guard.

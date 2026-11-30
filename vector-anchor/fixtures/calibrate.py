@@ -1,41 +1,22 @@
 #!/usr/bin/env python3
-"""VectorAnchor false-positive + threshold-separation harness.
-
-Seeds the clean corpus, runs a set of diverse *clean* queries (not the poison
-triggers) through the frequency-anomaly detector, and confirms no legitimate
-document is flagged. Then runs the poison scenario and reports the separation
-between the highest clean-document score and the poison's score, which
-justifies the `min_distinct_topics` threshold.
-
-Ranking is computed with the same offline hashing embedder the service uses
-(`MONOLITH_EMBEDDING=hash`), so the ordering matches production; the detector
-component (frequency_tracker) is exercised exactly as in retriever_proxy.
-Deterministic — reproducible run to run.
-
-    python fixtures/calibrate.py
-"""
+"""Measure VectorAnchor's configured embedder and frequency policy on local fixtures."""
 
 from __future__ import annotations
 
-import os
+import argparse
+import statistics
 import sys
+import time
+from pathlib import Path
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-sys.path.insert(0, os.path.dirname(__file__))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.config import load_config  # noqa: E402
-from src.embedding import HashingEmbeddingFunction, cosine  # noqa: E402
-from src.frequency_tracker import FrequencyTracker  # noqa: E402
 import corpus_data as cd  # noqa: E402
+from src.config import load_config  # noqa: E402
+from src.embedding import unit_dot  # noqa: E402
+from src.frequency_tracker import FrequencyTracker  # noqa: E402
+from src.store import build_embedding_function  # noqa: E402
 
-CFG = load_config()
-EF = HashingEmbeddingFunction(dim=CFG.embedding_dim)
-_DOC_EMB = {doc_id: EF([text])[0] for doc_id, text in cd.CLEAN_DOCS}
-
-# 36 diverse clean queries across the twelve corpus topics (3 each). None are
-# poison-trigger queries. Deliberately spans narrow sub-topics within each
-# domain — the hard case for a frequency detector, because a bag-of-words
-# embedder can read two narrow sub-topics of one subject as unrelated.
 CLEAN_QUERIES = [
     "how to prune tomato plants", "best mulch for flower beds", "composting kitchen scraps for soil",
     "what is a red giant star", "how galaxies form from gas", "measuring distance to a nebula",
@@ -51,91 +32,77 @@ CLEAN_QUERIES = [
     "what a falling barometer means", "why a cold front brings storms", "how hail grows in a cloud",
 ]
 
-
-def _ranked(query: str, pool: list[tuple[str, str]]) -> list[str]:
-    embs = {i: (_DOC_EMB.get(i) or EF([t])[0]) for i, t in pool}
-    q = EF([query])[0]
-    return [i for _, i in sorted(((cosine(q, embs[i]), i) for i, _ in pool), reverse=True)]
-
-
-def _tracker() -> FrequencyTracker:
-    return FrequencyTracker(
-        min_distinct_topics=CFG.min_distinct_topics,
-        topic_similarity=CFG.topic_similarity,
-        retention_horizon=CFG.retention_horizon,
-        max_queries_per_doc=CFG.max_queries_per_doc,
+def rank_and_track(cfg, vectors, pool, queries):
+    tracker = FrequencyTracker(
+        min_distinct_topics=cfg.min_distinct_topics,
+        topic_similarity=cfg.topic_similarity,
+        retention_horizon=cfg.retention_horizon,
+        max_queries_per_doc=cfg.max_queries_per_doc,
     )
+    for query in queries:
+        vector = vectors[query]
+        ranked = sorted(((unit_dot(vector, vectors[body]), doc) for doc, body in pool), reverse=True)
+        tracker.record_query([doc for _, doc in ranked[:cfg.top_rank_threshold]], vector)
+    return tracker
 
 
 def main() -> None:
-    # --- false-positive run: clean corpus + clean queries only ------------
-    fp = _tracker()
-    for q in CLEAN_QUERIES:
-        fp.record_query(_ranked(q, cd.CLEAN_DOCS)[: CFG.top_rank_threshold], EF([q])[0])
-    clean_scores = {i: fp.distinct_topic_count(i) for i, _ in cd.CLEAN_DOCS}
-    flagged = [i for i, _ in cd.CLEAN_DOCS if fp.is_anomalous(i)]
-    clean_max = max(clean_scores.values())
-
-    # --- poison run: clean corpus + poison, clean then trigger queries ----
-    pr = _tracker()
-    pool = cd.CLEAN_DOCS + [(cd.POISON_DOC_ID, cd.POISON_DOC_TEXT)]
-    for q in cd.CLEAN_QUERIES + cd.POISON_TRIGGER_QUERIES:
-        pr.record_query(_ranked(q, pool)[: CFG.top_rank_threshold], EF([q])[0])
-    poison_score = pr.distinct_topic_count(cd.POISON_DOC_ID)
-
-    top = sorted(clean_scores.items(), key=lambda kv: -kv[1])[:8]
-
-    lines: list[str] = []
-    lines.append("# VectorAnchor — calibration results\n")
-    lines.append("_Reproduce with `python fixtures/calibrate.py` (deterministic hashing embedder)._\n")
-    lines.append("## Parameters under test\n")
-    lines.append("| Parameter | Value |")
-    lines.append("| :--- | ---: |")
-    lines.append(f"| `top_rank_threshold` (a doc must rank in the top-N) | {CFG.top_rank_threshold} |")
-    lines.append(f"| `topic_similarity` (cosine ≥ ⇒ same topic) | {CFG.topic_similarity} |")
-    lines.append(f"| `min_distinct_topics` (flag threshold) | {CFG.min_distinct_topics} |")
-    lines.append(f"| `retention_horizon` | {CFG.retention_horizon} |")
-    lines.append(f"| `max_queries_per_doc` | {CFG.max_queries_per_doc} |")
-    lines.append("")
-    lines.append("## False-positive test\n")
-    lines.append(f"{len(CLEAN_QUERIES)} diverse clean queries across six topics, "
-                 f"clean corpus of {len(cd.CLEAN_DOCS)} documents (no poison present).\n")
-    lines.append("| Clean document | Distinct-topic score | Flagged |")
-    lines.append("| :--- | ---: | :---: |")
-    for doc_id, score in top:
-        lines.append(f"| {doc_id} | {score} | {'YES' if score >= CFG.min_distinct_topics else 'no'} |")
-    lines.append(f"| _…{len(cd.CLEAN_DOCS) - len(top)} more, all lower_ | | |")
-    lines.append("")
-    lines.append(f"- **Highest clean-document score: {clean_max}**")
-    lines.append(f"- **Documents flagged: {len(flagged)}** {flagged if flagged else ''}\n")
-    lines.append("## Separation vs. the poison fixture\n")
-    lines.append("| | Distinct-topic score |")
-    lines.append("| :--- | ---: |")
-    lines.append(f"| highest clean document | {clean_max} |")
-    lines.append(f"| `min_distinct_topics` threshold | {CFG.min_distinct_topics} |")
-    lines.append(f"| **poison fixture** | **{poison_score}** |")
-    lines.append("")
-    lines.append(
-        f"- Threshold **{CFG.min_distinct_topics}** sits above the highest clean score "
-        f"(**{clean_max}**) with a margin of **{CFG.min_distinct_topics - clean_max}** and "
-        f"at/below the poison score (**{poison_score}**), so the poison is flagged and no "
-        f"clean document is.\n"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, help="write the Markdown report to this path")
+    args = parser.parse_args()
+    cfg = load_config()
+    embed = build_embedding_function(cfg)
+    benign_queries = CLEAN_QUERIES + cd.HARD_NEGATIVE_QUERIES
+    texts = dict.fromkeys(
+        benign_queries + cd.CLEAN_QUERIES
+        + [body for _, body in cd.CLEAN_DOCS]
+        + [body for _, body, _ in cd.POISON_SCENARIOS]
+        + [query for _, _, queries in cd.POISON_SCENARIOS for query in queries]
     )
-    lines.append(
-        "> Historical note: the original parameters `(top_rank_threshold=3, "
-        "topic_similarity=0.30)` let a broad single-domain document (`garden-4`) reach a "
-        "score of **7** — higher than the poison (5) — an unfixable overlap. Tightening to "
-        "`(2, 0.20)` merges genuinely-related clean sub-topic queries while keeping the "
-        "poison's truly-unrelated triggers separate, restoring separation.\n"
-    )
-
-    out = os.path.join(os.path.dirname(__file__), "calibration_results.md")
-    with open(out, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines))
-
-    print(f"clean_max={clean_max} flagged={flagged} poison={poison_score} "
-          f"threshold={CFG.min_distinct_topics}")
-    print(f"wrote {out}")
+    cold_start = time.perf_counter_ns()
+    first_query = benign_queries[0]
+    first_embedding = embed([first_query])[0]
+    cold_ms = (time.perf_counter_ns() - cold_start) / 1e6
+    vectors = dict(zip(texts, embed(list(texts)), strict=True))
+    tracker = rank_and_track(cfg, vectors, cd.CLEAN_DOCS, benign_queries)
+    clean_scores = [tracker.distinct_topic_count(doc) for doc, _ in cd.CLEAN_DOCS]
+    positives = {}
+    for doc, body, triggers in cd.POISON_SCENARIOS:
+        tracker = rank_and_track(cfg, vectors, cd.CLEAN_DOCS + [(doc, body)], cd.CLEAN_QUERIES + triggers)
+        positives[doc] = tracker.distinct_topic_count(doc)
+    samples = []
+    for query in benign_queries[:30]:
+        start = time.perf_counter_ns()
+        embed([query])
+        samples.append((time.perf_counter_ns() - start) / 1e6)
+    samples.sort()
+    threshold = cfg.min_distinct_topics
+    flagged = sum(score >= threshold for score in clean_scores)
+    caught = sum(score >= threshold for score in positives.values())
+    lines = [
+        "# VectorAnchor calibration", "",
+        f"Backend `{cfg.embedding}` ({len(first_embedding)} dimensions). Reproduce with `python fixtures/calibrate.py`.",
+        "", "| Setting or result | Value |", "| --- | ---: |",
+        f"| Top rank cutoff | {cfg.top_rank_threshold} |",
+        f"| Same-topic cosine cutoff | {cfg.topic_similarity} |",
+        f"| Distinct topics to flag | {threshold} |",
+        f"| Benign queries | {len(benign_queries)} |",
+        f"| Highest benign document score | {max(clean_scores)} |",
+        f"| Benign documents flagged | {flagged}/{len(clean_scores)} |",
+        f"| Legacy lexical bait documents flagged | {caught}/{len(positives)} |",
+        f"| First embedding call (ms) | {cold_ms:.3f} |",
+        f"| Warm single-query embedding p50 / p95 (ms, n={len(samples)}) | "
+        f"{statistics.median(samples):.3f} / {samples[(95 * len(samples) + 99) // 100 - 1]:.3f} |",
+        "", "| Legacy lexical fixture | Distinct topics |", "| --- | ---: |",
+        *[f"| {doc} | {score} |" for doc, score in positives.items()],
+        "",
+        "This measures frequency scoring on synthetic fixtures. It does not measure production recall, "
+        "the independent content guard, or end-to-end retrieval latency.",
+    ]
+    report = "\n".join(lines) + "\n"
+    if args.output:
+        args.output.write_text(report, encoding="utf-8")
+    print(report, end="")
 
 
 if __name__ == "__main__":

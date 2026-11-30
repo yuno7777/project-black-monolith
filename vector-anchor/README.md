@@ -100,14 +100,18 @@ and the model traffic around it.
 
 ## Design decisions (noted for the reviewer)
 
-- **Embedding function.** The default is a lightweight, dependency-free,
-  deterministic **hashing bag-of-words embedder** (`MONOLITH_EMBEDDING=hash`).
-  It needs no model download, so the demo runs fully offline and reproducibly,
-  and cosine similarity under it tracks shared vocabulary — which is exactly
-  what lets an engineered bait document (stuffed with many topics' terms) rank
-  broadly and be caught. Set `MONOLITH_EMBEDDING=default` to use ChromaDB's
-  built-in sentence-transformers embedder for real semantic quality (heavier;
-  downloads a model on first use). The detector logic is identical either way.
+- **Embedding function.** Set `MONOLITH_EMBEDDING=semantic` to try
+  384-dimensional MiniLM on CPU through ONNX Runtime. The first use downloads
+  Chroma's checksum-verified model archive (about 79 MiB) into the local cache.
+  Later inference runs locally. The request and response formats are unchanged.
+  The default remains the offline `hash` backend while the semantic
+  frequency detector falls short of the existing lexical benchmark gate.
+  `default` retains the previous ChromaDB backend selector.
+- **Store upgrades.** Semantic mode uses `monolith_corpus_minilm_v1` by
+  default and appends `.minilm-v1` to the detector snapshot path. Record and
+  reapply existing quarantine decisions and re-index only approved corpus
+  sources before putting a semantic collection into service. Switch back to
+  `hash` to use the original collection and detector snapshot.
 - **ChromaDB runs embedded** (`PersistentClient`), so there is no separate
   vector-DB service to run. The FastAPI service owns the single ChromaDB
   client; the seed/inject fixtures add documents through
@@ -132,12 +136,12 @@ and the model traffic around it.
 
 | Variable                     | Default            | Purpose                                             |
 | ---------------------------- | ------------------ | --------------------------------------------------- |
-| `MONOLITH_EMBEDDING`         | `hash`             | `hash` (offline, deterministic) or `default` (ST)   |
+| `MONOLITH_EMBEDDING`         | `hash`             | `hash`, `semantic` (CPU ONNX), or legacy `default` |
 | `MONOLITH_CHROMA_PATH`       | `./chroma_store`   | embedded ChromaDB persistence directory             |
 | `MONOLITH_TOP_K`             | `3`                | results returned to the caller                      |
 | `MONOLITH_TOP_RANK_THRESHOLD`| `2`                | a doc "ranks highly" if in the top this-many (calibrated) |
 | `MONOLITH_MIN_DISTINCT_TOPICS`| `4`               | distinct topics before a doc is quarantined         |
-| `MONOLITH_TOPIC_SIMILARITY`  | `0.20`             | queries at/above this cosine count as one topic (calibrated) |
+| `MONOLITH_TOPIC_SIMILARITY`  | `0.20` hash / `0.30` semantic | cosine at which two queries count as one topic |
 | `MONOLITH_RETENTION_HORIZON` | `500`              | how far back a hit still counts (detection reach)   |
 | `MONOLITH_MAX_QUERIES_PER_DOC`| `8`               | hits retained per document (memory + cost bound)    |
 | `MONOLITH_DASHBOARD_URL`     | *(unset)*          | if set, events are also POSTed here                 |
@@ -174,28 +178,20 @@ fires. The script prints `DEMO PASSED`.
 
 ## Threshold calibration
 
-The detection parameters are **derived from a false-positive sweep**, not
-guessed — see [`fixtures/calibration_results.md`](fixtures/calibration_results.md),
-reproducible with `python fixtures/calibrate.py`. Seeding the 24-document clean
-corpus and running **18 diverse clean queries** across six topics (no poison
-present) yields:
+Run the calibration with both embedding spaces.
 
-| | distinct-topic score |
-| :-- | ---: |
-| highest **clean** document | 2 |
-| `min_distinct_topics` threshold | **4** |
-| **poison** fixture | 4 |
+```sh
+MONOLITH_EMBEDDING=hash python fixtures/calibrate.py
+MONOLITH_EMBEDDING=semantic python fixtures/calibrate.py
+MONOLITH_TEST_SEMANTIC=1 python -m pytest tests/test_embedding.py -q
+```
 
-**False-positive result: 0 / 24 clean documents flagged.** The threshold (4)
-clears the worst clean document (2) by a 2-topic margin and catches the poison.
-
-The original parameters (`top_rank_threshold=3`, `topic_similarity=0.30`) were
-found to be **broken**: a broad single-domain document (`garden-4`) accumulated
-a score of **7** — higher than the poison (5) — because bag-of-words treats
-narrow gardening sub-topics ("prune", "mulch", "compost") as unrelated. No
-threshold can separate 7-vs-5. Tightening to `(2, 0.20)` merges genuinely
-related sub-topic queries (pairwise cosine 0.15–0.30) while keeping the poison's
-truly-unrelated triggers (pairwise ~0.0) separate, restoring a clean margin.
+The semantic profile uses the top two results, a same-topic cosine of 0.30,
+and four distinct topics to flag a document. Calibration measures clean and
+legacy lexical bait samples separately and reports model latency. Those
+fixtures exercise the frequency heuristic, including its dependence on
+retrieval rank. They do not measure production recall or the independent
+content guard.
 
 ## Known limitations
 
@@ -211,9 +207,6 @@ truly-unrelated triggers (pairwise ~0.0) separate, restoring a clean margin.
 - Detection is retrieval-driven: a bait document is only flagged once it has
   actually ranked across enough dissimilar queries. A document that has not
   yet been broadly retrieved is not pre-emptively flagged.
-- The hashing embedder is intentionally simple (shared-vocabulary similarity).
-  Adversarial paraphrase attacks that avoid vocabulary overlap are better
-  handled by the `default` semantic embedder; swapping it in is one env var.
 - State snapshots are single-writer files. Run one VectorAnchor worker per
   state path; multi-worker coordination would require a shared transactional
   state store.

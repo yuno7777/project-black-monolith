@@ -1,25 +1,14 @@
-"""Embedding functions for VectorAnchor.
-
-Default is a lightweight, dependency-free, DETERMINISTIC hashing embedder
-(bag-of-words hashed into a fixed-dimension L2-normalized vector). It is
-chosen so the corpus-poisoning demo runs fully offline with no model download
-and produces reproducible rankings: cosine similarity under this scheme
-tracks shared vocabulary, which is exactly what makes an engineered
-"universal bait" document (stuffed with terms from many topics) rank highly
-across unrelated queries.
-
-Set MONOLITH_EMBEDDING=default to instead use ChromaDB's built-in
-sentence-transformers embedder for real semantic quality (heavier; downloads
-a model on first use).
-"""
+"""Local semantic embeddings and the legacy lexical demo backend."""
 
 from __future__ import annotations
 
 import hashlib
 import math
 import re
+from threading import Lock
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
+SEMANTIC_DIM = 384
 
 # Common English stopwords are dropped before hashing. They carry no topic
 # signal, and leaving them in creates spurious similarity between otherwise
@@ -28,6 +17,38 @@ _TOKEN_RE = re.compile(r"[a-z0-9]+")
 _STOPWORDS = frozenset(
     ["a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "how", "i", "in", "into", "is", "it", "its", "my", "of", "on", "or", "over", "should", "so", "than", "that", "the", "their", "them", "then", "there", "these", "this", "to", "until", "up", "was", "what", "when", "where", "which", "who", "will", "with", "you", "your", "do", "does", "did", "much", "many", "long"]
 )
+
+
+class SemanticEmbeddingFunction:
+    """CPU MiniLM using Chroma's checksum-verified ONNX model and local cache."""
+
+    def __init__(self) -> None:
+        from chromadb.utils.embedding_functions import ONNXMiniLM_L6_V2
+
+        self._model = ONNXMiniLM_L6_V2(preferred_providers=["CPUExecutionProvider"])
+        self._startup = Lock()
+        self._ready = False
+
+    @staticmethod
+    def name() -> str:
+        return "monolith-minilm-l6-v2"
+
+    def __call__(self, input: list[str]) -> list[list[float]]:
+        if not input:
+            return []
+        if not self._ready:
+            with self._startup:
+                if not self._ready:
+                    result = self._model(input)
+                    self._ready = True
+                    return [vector.tolist() for vector in result]
+        return [vector.tolist() for vector in self._model(input)]
+
+    def embed_documents(self, input: list[str]) -> list[list[float]]:
+        return self(input)
+
+    def embed_query(self, input: list[str]) -> list[list[float]]:
+        return self(input)
 
 
 class HashingEmbeddingFunction:

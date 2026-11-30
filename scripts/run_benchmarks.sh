@@ -23,18 +23,23 @@ COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 
 say() { printf '\033[1m%s\033[0m\n' "$*"; }
 
-say "Computing detector benchmarks (offline, deterministic)…"
+say "Computing detector benchmarks with the configured backends…"
+FAILED=0
 
 # --- VectorAnchor + TraceAudit: harnesses write benchmark_results.json -------
 ( cd vector-anchor && python fixtures/benchmark_detection.py >/dev/null ) \
-  && echo "  vector-anchor: scored" || { echo "  vector-anchor benchmark FAILED (gate)"; exit 1; }
+  && echo "  vector-anchor: scored" || { echo "  vector-anchor benchmark FAILED"; FAILED=1; }
 ( cd trace-audit && python fixtures/benchmark_detection.py >/dev/null ) \
-  && echo "  trace-audit: scored" || { echo "  trace-audit benchmark FAILED (gate)"; exit 1; }
+  && echo "  trace-audit: scored" || { echo "  trace-audit benchmark FAILED"; FAILED=1; }
 
 # --- MCP-Shield: the ignored test prints a BENCHMARK_JSON: marker line -------
 SHIELD_JSON="$(cd mcp-shield && cargo test --release benchmark_report -- --ignored --nocapture 2>/dev/null \
   | grep '^BENCHMARK_JSON:' | sed 's/^BENCHMARK_JSON://')"
-[ -n "$SHIELD_JSON" ] && echo "  mcp-shield: scored" || { echo "  mcp-shield benchmark produced no report"; exit 1; }
+[ -n "$SHIELD_JSON" ] && echo "  mcp-shield: scored" || { echo "  mcp-shield benchmark produced no report"; FAILED=1; }
+if [ "$FAILED" -ne 0 ]; then
+    echo "Benchmark reports remain local because one or more gates failed."
+    exit 1
+fi
 
 # --- bundle every detector report into one run and POST ----------------------
 say "Uploading run (commit $COMMIT) to $BASE …"
