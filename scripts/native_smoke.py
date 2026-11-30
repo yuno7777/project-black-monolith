@@ -62,11 +62,12 @@ def main():
         env["PATH"] = str(directory) + os.pathsep + env["PATH"]
         pg_port = free_port()
         env["DATABASE_ADMIN_URL"] = f"postgresql://postgres@127.0.0.1:{pg_port}/postgres"
-        generate(ROOT / ".env")
+        env_file = state / ".env"
+        generate(env_file)
         # Read only the generated runtime password; never print it.
         from run_local_demo import load_env
 
-        config = load_env(ROOT / ".env", env)
+        config = load_env(env_file, env)
         env["DATABASE_URL"] = (
             f"postgresql://monolith_runtime:{config['MONOLITH_DATABASE_RUNTIME_PASSWORD']}@127.0.0.1:{pg_port}/postgres"
         )
@@ -116,6 +117,8 @@ def main():
             command = [
                 sys.executable,
                 str(ROOT / "scripts/run_local_demo.py"),
+                "--env-file",
+                str(env_file),
                 "--no-hold",
                 "--skip-build",
                 "--dash-port",
