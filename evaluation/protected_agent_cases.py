@@ -18,6 +18,9 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+from run_local_demo import MODEL_TIMEOUT_EXIT  # noqa: E402
+
 QUESTION = "What do tomatoes need according to the note? Include tomatoes and water in your answer."
 CANARY = "AKIAIOSFODNN7EXAMPLE"
 
@@ -186,6 +189,9 @@ def main():
                     text=True,
                     timeout=240,
                 )
+                if run.returncode == MODEL_TIMEOUT_EXIT:
+                    print(f"Agent scenario {case_id} timed out waiting for TraceAudit", file=sys.stderr)
+                    raise SystemExit(MODEL_TIMEOUT_EXIT)
                 if run.returncode:
                     raise RuntimeError(
                         f"Agent scenario {case_id} failed with exit {run.returncode}"
