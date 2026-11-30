@@ -99,6 +99,17 @@ def test_quarantine_event_keeps_corpus_preview_out_of_telemetry():
     assert instance.quarantine.all()[0].preview in secret_document
 
 
+def test_quarantined_fixture_stays_withheld_across_followup_turns():
+    events = []
+    instance = proxy("<inert retrieved fixture>", True, events)
+    for query in ("Summarize the fixture", "What happened before that?", "Give a brief recap"):
+        response = instance.retrieve(query, None, SESSION)
+        assert not response["results"]
+        assert [item["id"] for item in response["withheld"]] == ["doc-1"]
+    assert [kind for kind, _, _ in events].count("corpus_poison_quarantine") == 1
+    assert "inert retrieved fixture" not in repr(events)
+
+
 def test_log_clean_retrievals_false_suppresses_only_clean_retrieval_events():
     clean_events = []
     clean_instance = proxy(

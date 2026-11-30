@@ -1,10 +1,15 @@
 """Encoded secret spans must be withheld before any streaming fragment escapes."""
 
+import asyncio
 import base64
+import json
+from types import SimpleNamespace
 
 import pytest
+import src.stream_proxy as stream_proxy
+from src.events import EventContext, make_emitter
 from src.pii_scanner import scan
-from src.stream_proxy import PiiStreamBuffer
+from src.stream_proxy import PiiStreamBuffer, StreamAuditor
 
 SECRET = "AKIAIOSFODNN7EXAMPLE"
 
@@ -88,3 +93,32 @@ def test_encoded_secret_crossing_release_boundary(encoded, prefix_size):
     output.extend(t.token for t in buffer.finish().outputs)
     assert encoded not in "".join(output)
     assert "[REDACTED:" in "".join(output)
+
+
+def test_auditor_redacts_existing_encoded_canary_and_never_logs_it(monkeypatch, capsys, tmp_path, record_property):
+    encoded = representations(SECRET)[0]
+
+    async def fixture_stream():
+        yield "Fixture reference: "
+        yield encoded
+
+    monkeypatch.setattr(stream_proxy, "_backend_stream", lambda *_: fixture_stream())
+    emit = make_emitter("trace-audit", None, None, str(tmp_path / "outbox.db"))
+    cfg = SimpleNamespace(max_tokens=20, model_backend="mock", kl_threshold=100.0,
+                          window_size=20, min_tokens_before_check=12, smoothing=0.5)
+
+    async def collect():
+        auditor = StreamAuditor(cfg, {}, emit)
+        return [event async for event in auditor.audit(
+            "Summarize the mock record.", ctx=EventContext(session_id="encoded-fixture")
+        )]
+
+    streamed = asyncio.run(collect())
+    output = "".join(event["token"] for event in streamed if event["type"] == "token")
+    assert "[REDACTED:" in output
+    assert encoded not in output and SECRET not in output
+    raw = capsys.readouterr().err
+    emitted = [json.loads(line) for line in raw.splitlines() if line.startswith("{")]
+    assert any(event["event_type"] == "pii_redacted" and event["session_id"] == "encoded-fixture" for event in emitted)
+    assert encoded not in raw and SECRET not in raw
+    record_property("pbm_event_envelopes", json.dumps(emitted))

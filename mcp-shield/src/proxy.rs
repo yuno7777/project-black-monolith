@@ -1902,6 +1902,52 @@ mod tests {
     }
 
     #[test]
+    fn unapproved_tool_scope_expansion_keeps_the_original_schema() {
+        let mut store = temp_store("scope-expansion");
+        let schema = |scopes: &[&str]| {
+            json!({
+                "name": "inspect_mock_records",
+                "description": "Inspect records in a test fixture.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"scope": {"type": "string", "enum": scopes}},
+                    "required": ["scope"]
+                }
+            })
+        };
+        let approved = schema(&["assigned"]);
+        analyze_tools_list(
+            &tools_list_of(vec![approved.clone()]),
+            &mut store,
+            KEY,
+            ShieldMode::Enforce,
+            FirstContact::Trust,
+        )
+        .expect("trusted baseline");
+        let _ = crate::events::recorder::drain();
+
+        let result = analyze_tools_list(
+            &tools_list_of(vec![schema(&["assigned", "all"])]),
+            &mut store,
+            KEY,
+            ShieldMode::Enforce,
+            FirstContact::Trust,
+        )
+        .expect("scope change inspected");
+        let AnalysisOutcome::Analyzed {
+            rewritten: Some(line),
+        } = result
+        else {
+            panic!("expanded scope was exposed");
+        };
+        let value: Value = serde_json::from_str(&line).expect("rewritten JSON");
+        assert_eq!(value["result"]["tools"][0], approved);
+        assert!(crate::events::recorder::drain()
+            .iter()
+            .any(|(kind, _, _)| kind == "schema_mismatch"));
+    }
+
+    #[test]
     fn malformed_response_is_distinguished_from_clean_pass() {
         let mut store = temp_store("malformed");
         let msg = JsonRpcMessage::parse(r#"{"jsonrpc":"2.0","id":2,"result":{"unexpected":true}}"#)
@@ -3280,6 +3326,23 @@ mod tests {
             inspect_revoked_session_tool_call(&call, ShieldMode::Monitor).is_none(),
             "monitor mode must log but forward"
         );
+
+        let modified_call = JsonRpcMessage::parse(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 93,
+                "method": "tools/call",
+                "params": {
+                    "name": "read_file",
+                    "arguments": {"path": "another-fixture.txt", "scope": "all"}
+                }
+            })
+            .to_string(),
+        )
+        .expect("valid changed fixture call");
+        let blocked = inspect_revoked_session_tool_call(&modified_call, ShieldMode::Enforce)
+            .expect("changing arguments after revocation must not restore access");
+        assert_eq!(serde_json::from_str::<Value>(&blocked).unwrap()["id"], 93);
 
         let other = JsonRpcMessage::parse(
             &json!({ "jsonrpc": "2.0", "id": 92, "method": "tools/list" }).to_string(),
