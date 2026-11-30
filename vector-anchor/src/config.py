@@ -69,6 +69,7 @@ class Config:
     # --- bounding, debounced persistence & telemetry controls -----------
     max_tracked_docs: int = 50_000
     state_flush_interval_ms: int = 0
+    source_access: bool = False
     log_clean_retrievals: bool = True
 
 
@@ -159,6 +160,7 @@ def load_config() -> Config:
     semantic = embedding == "semantic"
     state_path = os.environ.get("MONOLITH_DETECTOR_STATE_PATH", "./detector_state.json")
     cfg = Config(
+        source_access=_parse_bool("MONOLITH_SOURCE_ACCESS", False),
         chroma_path=os.environ.get("MONOLITH_CHROMA_PATH", "./chroma_store"),
         collection_name=os.environ.get("MONOLITH_COLLECTION", "monolith_corpus_minilm_v1" if semantic else "monolith_corpus"),
         embedding=embedding,

@@ -202,6 +202,7 @@ services:
       # the caller supplies it per request via X-Monolith-Session-Id.
       MONOLITH_AGENT_ID: ${MONOLITH_AGENT_ID:-demo-agent}
       MONOLITH_EMBEDDING: ${MONOLITH_EMBEDDING:-hash}
+      MONOLITH_SOURCE_ACCESS: "${MONOLITH_SOURCE_ACCESS:-false}"
       MONOLITH_CHROMA_PATH: "/app/chroma_store"
     volumes:
       - vector-anchor-outbox:/var/lib/monolith

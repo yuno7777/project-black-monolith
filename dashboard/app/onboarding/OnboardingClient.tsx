@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { Rail } from "../components/Sidebar";
 import ThemeToggle from "../components/ThemeToggle";
+import SourcePermissions from "./SourcePermissions";
 import OperatorBadge from "../components/OperatorBadge";
 import { IconCheck, IconPlug, ModuleGlyph } from "../components/Icons";
 import { MODULE_LABELS } from "@/lib/types";
@@ -356,6 +357,7 @@ export default function OnboardingClient() {
               )}
             </section>
           </div>
+          {canSeed && <SourcePermissions />}
         </main>
       </div>
     </div>

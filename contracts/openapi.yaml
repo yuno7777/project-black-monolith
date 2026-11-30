@@ -46,6 +46,50 @@ paths:
       responses:
         "200":
           description: Documents were added or replaced.
+  /admin/source-access:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+    get:
+      operationId: listSourceGrants
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Agent and source grants for the authenticated administrator's tenant. }
+    post:
+      operationId: updateSourceGrant
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [agent, source, allowed]
+              properties:
+                agent: { type: string, pattern: '^[a-zA-Z0-9_.-]{1,128}$' }
+                source: { type: string, pattern: '^[a-zA-Z0-9_.-]{1,128}$' }
+                allowed: { type: boolean }
+      responses:
+        "200": { description: Permission change committed. }
+  /admin/source-access/migrate:
+    post:
+      operationId: migrateDocumentSource
+      parameters:
+        - $ref: "#/components/parameters/TenantId"
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source, ids]
+              additionalProperties: false
+              properties:
+                source: { type: string, pattern: '^[a-zA-Z0-9_.-]{1,128}$' }
+                ids: { type: array, uniqueItems: true, minItems: 1, maxItems: 100, items: { type: string, minLength: 1, maxLength: 256 } }
+      responses:
+        "200": { description: Existing documents assigned to the source. }
   /generate:
     post:
       operationId: auditGeneration

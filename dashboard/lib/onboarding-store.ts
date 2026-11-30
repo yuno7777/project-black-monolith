@@ -84,11 +84,11 @@ function asModuleName(value: string): ModuleName | null {
   return (KNOWN_MODULES as string[]).includes(value) ? (value as ModuleName) : null;
 }
 
-function moduleAdminToken(): string | undefined {
+export function moduleAdminToken(): string | undefined {
   return process.env.MONOLITH_MODULE_ADMIN_TOKEN ?? process.env.MONOLITH_ADMIN_TOKEN;
 }
 
-function vectorAnchorUrl(pathname: string): URL | null {
+export function vectorAnchorUrl(pathname: string): URL | null {
   const base = process.env.VECTOR_ANCHOR_INTERNAL_URL;
   if (!base) return null;
   return moduleAdminUrl(

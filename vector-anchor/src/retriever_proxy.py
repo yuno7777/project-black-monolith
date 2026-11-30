@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import threading
+from pathlib import Path
 from typing import Any
 
 from .config import Config
@@ -19,6 +20,7 @@ from .detector_state import DetectorStateStore
 from .events import EventContext, is_session_revoked, now_ms
 from .frequency_tracker import FrequencyTracker
 from .quarantine import Quarantine, QuarantinedDoc
+from .source_access import SourceAccess
 
 POLICY_VERSION = "vector-anchor/2"
 
@@ -45,6 +47,11 @@ class RetrieverProxy:
         self.quarantine = quarantine
         self.cfg = cfg
         self.emit = emit
+        self.source_policy = None
+        if getattr(cfg, "chroma_path", None):
+            path = Path(cfg.chroma_path) / "source-policy.sqlite3"
+            if getattr(cfg, "source_access", False) or path.exists():
+                self.source_policy = SourceAccess(path)
         self.state_store = state_store
         # FastAPI runs synchronous endpoints in a thread pool. Tracker and
         # quarantine updates form one detector decision and must not interleave
@@ -68,6 +75,11 @@ class RetrieverProxy:
         # The cross-layer circuit breaker revoked this session: the agent's
         # context is not trustworthy, so nothing from the corpus may be served
         # into it. Refuse before embedding or touching detector state.
+        if self.source_policy and (
+            not ctx or not ctx.workload_authenticated or ctx.tenant_id != self.cfg.tenant_id
+            or not ctx.agent_id or not ctx.session_id
+        ):
+            return self._deny_source(query, ctx, "unauthenticated_workload")
         session_id = ctx.session_id if ctx else None
         if not session_id:
             # A retrieval that cannot be attributed to a session is a
@@ -98,7 +110,17 @@ class RetrieverProxy:
                 + self.cfg.candidate_buffer
                 + min(len(self.quarantine.list_ids()), 64)
             )
+            filters = {}
+            if self.source_policy:
+                grants = self.source_policy.grants(ctx.tenant_id, ctx.agent_id)
+                if not grants:
+                    return self._deny_source(query, ctx, "no_source_grants")
+                filters["where"] = {"$and": [
+                    {"monolith_tenant": {"$eq": ctx.tenant_id}},
+                    {"monolith_source": {"$in": [source for _, source in grants]}},
+                ]}
             res = self.collection.query(
+                **filters,
                 query_embeddings=[query_embedding],
                 n_results=n,
                 include=["documents", "distances", "metadatas"],
@@ -190,10 +212,10 @@ class RetrieverProxy:
                 clean.append({"id": doc_id, "document": document, "distance": distance})
 
             served = clean[:k]
-            quarantine_size = len(self.quarantine)
+            quarantine_size = len(withheld) if self.source_policy else len(self.quarantine)
             self._persist_state(force=bool(newly_quarantined))
 
-        if withheld or getattr(self.cfg, "log_clean_retrievals", True):
+        if self.source_policy or withheld or getattr(self.cfg, "log_clean_retrievals", True):
             query_sha256 = _content_fingerprint(query)
             self.emit(
                 "retrieval",
@@ -204,6 +226,7 @@ class RetrieverProxy:
                     # contents into stderr, the outbox, and the event ledger.
                     "query_sha256": query_sha256,
                     "query_chars": len(query),
+                    **({"source_policy": "enforced"} if self.source_policy else {}),
                     "returned": len(served),
                     "withheld": len(withheld),
                     "latency_ms": now_ms() - start,
@@ -221,6 +244,11 @@ class RetrieverProxy:
             "withheld": withheld,
             "quarantine_size": quarantine_size,
         }
+
+    def _deny_source(self, query, ctx, reason):
+        self.emit("retrieval", "warning", {"reason": reason, "returned": 0}, ctx,
+                  outcome="blocked", policy_version=POLICY_VERSION)
+        return {"query": query, "results": [], "withheld": [], "quarantine_size": 0}
 
     def _refuse_revoked_session(
         self, query: str, session_id: str, ctx: EventContext | None
@@ -359,7 +387,27 @@ class RetrieverProxy:
             self.quarantine = Quarantine()
             self._persist_state(force=True)
 
-    def upsert_documents(self, documents: list[tuple[str, str]]) -> int:
+    def _source_metadata(self, ids, source, *, migration=False):
+        existing = self.collection.get(ids=ids, include=["metadatas"])
+        if migration and set(existing["ids"]) != set(ids):
+            raise ValueError("unknown document id")
+        previous = dict(zip(existing["ids"], existing["metadatas"], strict=True))
+        result = []
+        for doc_id in ids:
+            metadata = dict(previous.get(doc_id) or {})
+            labels = (metadata.get("monolith_tenant"), metadata.get("monolith_source"))
+            if (doc_id in previous and labels != (self.cfg.tenant_id, source)
+                    and not (migration and labels == (None, None))):
+                raise ValueError("existing documents require explicit migration or matching source")
+            result.append({**metadata, "monolith_tenant": self.cfg.tenant_id, "monolith_source": source})
+        return result
+
+    def migrate_source(self, ids, source):
+        with self._state_lock:
+            metadata = self._source_metadata(ids, source, migration=True)
+            self.collection.update(ids=ids, metadatas=metadata)
+
+    def upsert_documents(self, documents: list[tuple[str, str]], source: str | None = None) -> int:
         """Replace corpus documents and invalidate detector state atomically.
 
         Frequency and quarantine decisions describe specific content. Keeping
@@ -369,7 +417,13 @@ class RetrieverProxy:
         """
         ids = [doc_id for doc_id, _ in documents]
         with self._state_lock:
+            options = {}
+            if self.source_policy:
+                if not source:
+                    raise ValueError("source required")
+                options["metadatas"] = self._source_metadata(ids, source)
             self.collection.upsert(
+                **options,
                 ids=ids,
                 documents=[text for _, text in documents],
             )

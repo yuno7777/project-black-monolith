@@ -210,3 +210,28 @@ content guard.
 - State snapshots are single-writer files. Run one VectorAnchor worker per
   state path; multi-worker coordination would require a shared transactional
   state store.
+
+### Restrict retrieval by document source
+
+Set `MONOLITH_SOURCE_ACCESS=true` on VectorAnchor and configure workload grants
+for authenticated agents. Restart the service. Once enabled on a Chroma volume,
+permissions continue to apply across restarts, including when the flag is unset.
+Preserve the entire Chroma volume when backing up or moving a scoped deployment.
+Stop VectorAnchor before copying its database files. Use a release that supports
+source permissions when restoring this volume. Earlier binaries do not enforce
+the stored grants.
+
+Import with the module administrator bearer and the configured tenant ID.
+Documents without a source stay hidden until an administrator migrates them.
+Each document ID belongs to one tenant and source. An agent with no grants
+receives an empty result. The next retrieval sees any grant or revocation.
+
+```bash
+headers=(-H "Authorization: Bearer $MONOLITH_ADMIN_TOKEN" -H "X-Monolith-Tenant-Id: $MONOLITH_TENANT_ID" -H 'Content-Type: application/json')
+curl --fail-with-body "${headers[@]}" "$VECTOR_ANCHOR_URL/admin/add-documents" -d '{"source":"support","documents":[{"id":"refunds","text":"Refunds are reviewed by customer support."}]}'
+curl --fail-with-body "${headers[@]}" "$VECTOR_ANCHOR_URL/admin/source-access/migrate" -d '{"source":"support","ids":["existing-handbook"]}'
+```
+
+In the dashboard, open **Connect your agent → Document source permissions**.
+Grant the agent access to the imported source. Revoke access from the same list.
+The event feed records permission changes and retrieval decisions.

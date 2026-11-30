@@ -94,6 +94,8 @@ lot and blocks nothing is a defence the agent walks straight through.
 | `divergence_disabled` | lifecycle | Reasoning layer (`trace-audit`) | info | The divergence gate was turned off, with the reason recorded. |
 | `generation_completed` | lifecycle | Reasoning layer (`trace-audit`) | info | The reasoning layer finished an answer. |
 | `retrieval` | lifecycle | Memory layer (`vector-anchor`) | info | The memory layer served a retrieval. |
+| `source_documents_migrated` | lifecycle | Memory layer (`vector-anchor`) | info | An administrator assigned a source to existing documents. |
+| `source_permission_changed` | lifecycle | Memory layer (`vector-anchor`) | info | An administrator granted or revoked an agent’s source access. |
 | `secret_operation_executed` | lifecycle | Tool layer (`mcp-shield`) | info | The secret boundary allowed and executed a secret operation. |
 | `service_start` | lifecycle | Memory layer, reasoning layer | info | A layer started. |
 | `service_stop` | lifecycle | Memory layer, reasoning layer | info | A layer stopped. |
