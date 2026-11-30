@@ -1,11 +1,43 @@
 import { useState } from "react";
 import type { BusinessWorkspace } from "@/lib/business-store";
 import type { BusinessAction } from "@/lib/business-policy";
-import { actionNames, type Save } from "./business-ui";
+import { actionNames, businessRequest, type Save } from "./business-ui";
 
 type Agent = BusinessWorkspace["agents"][number];
 type Activity = BusinessWorkspace["activity"][number];
 const kinds = Object.keys(actionNames) as BusinessAction["kind"][];
+
+type AccessCheck = { allowed: boolean; reason: string | null };
+type AccessPreview = { read: AccessCheck; propose: AccessCheck; ifLive?: AccessCheck };
+
+function AgentAccessPreview({ agent, busy }: { agent: Agent; busy: boolean }) {
+  const [recipient, setRecipient] = useState(agent.zendesk_tickets[0] ?? "");
+  const [result, setResult] = useState<AccessPreview | null>(null);
+  const [error, setError] = useState("");
+  const [checking, setChecking] = useState(false);
+
+  return <form className="biz-form" onSubmit={async (event) => {
+    event.preventDefault();
+    setChecking(true); setResult(null); setError("");
+    try {
+      setResult(await businessRequest<AccessPreview>("/agents/access-preview", {
+        agentId: agent.agent_id, recipient: recipient.trim(),
+      }));
+    } catch (failure) { setError((failure as Error).message); }
+    finally { setChecking(false); }
+  }}>
+    <label>Zendesk ticket target<input required value={recipient} placeholder="zendesk:sandbox:42" disabled={checking || busy}
+      onChange={(event) => { setRecipient(event.target.value); setResult(null); setError(""); }} /></label>
+    <p>Checks saved permissions and connector access without returning ticket content. Use the actual workload to test its session credentials.</p>
+    <div><button className="ghost-btn" disabled={checking || busy}>{checking ? "Checking access…" : "Run access check"}</button></div>
+    {error && <p className="ops-error" role="alert">{error}</p>}
+    {result && <dl className="biz-fields" role="status">
+      <div><dt>Read ticket</dt><dd>{result.read.allowed ? "Allowed" : result.read.reason}</dd></div>
+      <div><dt>Propose a reply</dt><dd>{result.propose.allowed ? "Can submit for approval" : result.propose.reason}</dd></div>
+      {result.ifLive && <div><dt>Propose a reply if enabled</dt><dd>{result.ifLive.allowed ? "Can submit for approval" : result.ifLive.reason}</dd></div>}
+    </dl>}
+  </form>;
+}
 
 function AgentForm({ agent, busy, save, close, zendeskTicket }: {
   agent?: Agent; busy: boolean; save: Save; close: () => void; zendeskTicket: string;
@@ -44,6 +76,7 @@ export function AgentDirectory({ agents, activity, admin, busy, save, zendeskTic
   agents: Agent[]; activity: Activity[]; admin: boolean; busy: boolean; save: Save; zendeskTicket: string;
 }) {
   const [editing, setEditing] = useState<Agent | "new" | null>(zendeskTicket ? "new" : null);
+  const [previewing, setPreviewing] = useState<string | null>(null);
   return <>
     <div className="biz-heading"><h2>Agent directory</h2>{admin && <button className="ghost-btn" onClick={() => setEditing("new")}>Add agent</button>}</div>
     {admin && editing && <AgentForm zendeskTicket={zendeskTicket} key={editing === "new" ? "" : editing.agent_id} agent={editing === "new" ? undefined : editing} busy={busy} save={save} close={() => setEditing(null)} />}
@@ -59,8 +92,11 @@ export function AgentDirectory({ agents, activity, admin, busy, save, zendeskTic
         {blocks.map((item) => <li key={item.id}><strong>{item.note}</strong><span>{new Date(item.created_at).toLocaleString()}</span></li>)}
       </ul></div>}
       {admin && <div className="biz-buttons"><button className="ghost-btn" disabled={busy} onClick={() => setEditing(agent)}>Edit permissions</button>
+        <button className="ghost-btn" disabled={busy} aria-expanded={previewing === agent.agent_id}
+          onClick={() => setPreviewing(previewing === agent.agent_id ? null : agent.agent_id)}>Test Zendesk access</button>
         {!agent.paused && <button className="ghost-btn" disabled={busy} onClick={() => void save("/agents/pause", { agentId: agent.agent_id }, "Agent access paused.")}>Pause access</button>}
       </div>}
+      {admin && previewing === agent.agent_id && <AgentAccessPreview agent={agent} busy={busy} key={agent.updated_at} />}
     </article>})}
   </>;
 }

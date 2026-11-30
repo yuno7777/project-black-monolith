@@ -137,20 +137,54 @@ function replyTarget(action: BusinessAction) {
   return action.kind === "customer_reply" && !action.afterRefundId ? zendeskTarget(action.recipient) : null;
 }
 
-async function agentBlockReason(db: PoolClient, tenant: string, agent: string,
-  operation: "read" | "practice" | "propose" | "approve", target: ZendeskTarget | null, action?: BusinessAction) {
+async function findBusinessAgent(db: PoolClient, tenant: string, agent: string) {
   const {rows: [settings]} = await db.query<BusinessAgent>(`select * from monolith.business_agents
     where tenant_id=$1 and agent_id=$2`, [tenant, agent]);
+  return settings;
+}
+
+function agentBlockReason(tenant: string, settings: BusinessAgent | undefined,
+  operation: "read" | "practice" | "propose" | "approve", target: ZendeskTarget | null, kind?: BusinessActionKind,
+  zendeskRecipient = false) {
   if (!settings || settings.paused) return "Agent is paused or unregistered.";
   if (settings.practice_only && (operation === "propose" || operation === "approve")) return "Agent is in practice-only mode.";
-  if (action && !settings.allowed_kinds.includes(action.kind)) return "Action kind is outside the agent's permissions.";
+  if (kind && !settings.allowed_kinds.includes(kind)) return "Action kind is outside the agent's permissions.";
   const zendesk = usesZendeskConnector(tenant);
-  if (zendesk || target || settings.zendesk_tickets.length ||
-      (action?.kind === "customer_reply" && action.recipient.startsWith("zendesk:"))) {
+  if (zendesk || target || settings.zendesk_tickets.length || zendeskRecipient) {
     if (!zendesk || !target) return "A Zendesk agent can access individual Zendesk tickets only.";
     if (!settings.zendesk_tickets.includes(target.recipient)) return "Ticket is outside the agent's Zendesk permissions.";
   }
   return null;
+}
+
+async function scopedZendeskTicket(tenant: string, target: ZendeskTarget, read: boolean) {
+  try {
+    return { ticket: await zendeskWorkloadTicket(target, tenant, read), reason: null };
+  } catch (error) {
+    if (!(error instanceof TriageError) || error.status !== 422) throw error;
+    return { ticket: null, reason: "Ticket is outside the connector's Zendesk permissions." };
+  }
+}
+
+export function previewZendeskAccess(tenant: string, agent: unknown, recipient: unknown) {
+  const target = zendeskTarget(recipient);
+  if (typeof agent !== "string" || !ID.test(agent) || !target) {
+    throw new TriageError(422, "provide an agent ID and a Zendesk ticket target such as zendesk:sandbox:42");
+  }
+  return withTenantDb(tenant, async db => {
+    await lockConfig(db, tenant);
+    const settings = await findBusinessAgent(db, tenant, agent);
+    if (!settings) throw new TriageError(404, "agent not found");
+    const read = agentBlockReason(tenant, settings, "read", target);
+    const propose = agentBlockReason(tenant, settings, "propose", target, "customer_reply");
+    const ifLive = settings.practice_only && !settings.paused
+      ? agentBlockReason(tenant, {...settings, practice_only: false}, "propose", target, "customer_reply")
+      : undefined;
+    const connector = read === null || propose === null || ifLive === null
+      ? (await scopedZendeskTicket(tenant, target, false)).reason : null;
+    const outcome = (reason: string | null) => ({ allowed: (reason ?? connector) === null, reason: reason ?? connector });
+    return { read: outcome(read), propose: outcome(propose), ifLive: ifLive === undefined ? undefined : outcome(ifLive) };
+  });
 }
 
 async function authorizeBusinessWorkload<T>(workload: Workload, operation: "read" | "practice" | "propose",
@@ -161,15 +195,11 @@ async function authorizeBusinessWorkload<T>(workload: Workload, operation: "read
     await lockConfig(db, tenant);
     await lockSession(db, tenant, agent, session);
     let reason = await sessionRevokedIn(db, tenant, agent, session) ? "Workload session is revoked." :
-      await agentBlockReason(db, tenant, agent, operation, target, action);
+      agentBlockReason(tenant, await findBusinessAgent(db, tenant, agent), operation, target, action?.kind,
+        action?.kind === "customer_reply" && action.recipient.startsWith("zendesk:"));
     let ticket = null;
     if (!reason && target) {
-      try {
-        ticket = await zendeskWorkloadTicket(target, tenant, operation === "read");
-      } catch (error) {
-        if (!(error instanceof TriageError) || error.status !== 422) throw error;
-        reason = "Ticket is outside the connector's Zendesk permissions.";
-      }
+      ({ ticket, reason } = await scopedZendeskTicket(tenant, target, operation === "read"));
     }
     if (reason) {
       await audit(db, tenant, agent, "agent_access_blocked", `${operation.toUpperCase()} · ${reason}`);
@@ -323,7 +353,8 @@ export async function reviewBusinessAction(tenant: string, actor: string, teams:
     let reference: string | null = null;
     let reason: string | null = null;
     if (await sessionRevokedIn(db, tenant, row.agent_id, row.session_id)) status = "revoked";
-    else if ((reason = await agentBlockReason(db, tenant, row.agent_id, "approve", replyTarget(row.action), row.action))) status = "stale";
+    else if ((reason = agentBlockReason(tenant, await findBusinessAgent(db, tenant, row.agent_id), "approve", replyTarget(row.action),
+      row.action.kind, row.action.kind === "customer_reply" && row.action.recipient.startsWith("zendesk:")))) status = "stale";
     else if (row.expired) status = "expired";
     else {
       try {

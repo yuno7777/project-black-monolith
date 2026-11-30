@@ -117,6 +117,28 @@ def run_workflow(api, agent, token, operator, ledger, provider, logs, *, analyst
             and all(row["actor"] == agent and "Private draft" not in row["note"] for row in blocks)
             and not request(api, outsider)["activity"], "Scope denial reached Zendesk, changed a case, or leaked audit data.")
 
+    preview_api = api + "/agents/access-preview"
+    preview_request = {"agentId": agent, **target}
+    request(preview_api, analyst, expected=403, payload=preview_request)
+    request(preview_api, workload, expected=401, payload=preview_request)
+    request(preview_api, operator, expected=404, payload={**preview_request, "agentId": "unknown-agent"})
+    request(api + "/agents", operator, payload={**scoped_settings, "practiceOnly": True})
+    before = request(api, operator)
+    result = request(preview_api, operator, payload=preview_request)
+    require(result == {"read": {"allowed": True, "reason": None},
+                       "propose": {"allowed": False, "reason": "Agent is in practice-only mode."},
+                       "ifLive": {"allowed": True, "reason": None}},
+            "Access preview did not distinguish current practice mode from live permission.")
+    reads_before = len(provider.reads)
+    for number, boundary in [("44", "agent's"), ("43", "connector's")]:
+        result = request(preview_api, operator, payload={**preview_request, "recipient": "zendesk:pilot-sandbox:" + number})
+        require(not result["read"]["allowed"] and not result["ifLive"]["allowed"] and boundary in result["ifLive"]["reason"],
+                "Access preview did not identify the boundary that blocked the ticket.")
+    after = request(api, operator)
+    require(all(before[key] == after[key] for key in ("agents", "decisions", "activity")) and not provider.writes
+            and len(provider.reads) == reads_before, "Access previews changed state or contacted an out-of-scope ticket.")
+    request(api + "/agents", operator, payload=scoped_settings)
+
     interrupted_reply = {**REPLY, "body": "Synthetic café reply.\nThanks!"}
 
     def propose():

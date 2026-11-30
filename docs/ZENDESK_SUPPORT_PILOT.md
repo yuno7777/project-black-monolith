@@ -70,6 +70,15 @@ curl --fail-with-body -sS "$MONOLITH_DASHBOARD_API_URL/api/business/zendesk/tick
   --data '{"recipient":"zendesk:your-sandbox:42"}'
 ```
 
+Before allowing live proposals, use **Agents → Test Zendesk access** on the
+agent's card. Enter a ticket target to see whether the saved settings allow
+reading the ticket or proposing a reply. For a practice-only agent, the result
+also shows whether enabling live proposals would let it submit a reply for
+approval. Test an assigned ticket and an out-of-scope ticket. This preview
+checks the connector without returning ticket contents or changing any
+permissions or decisions. Use the workload request above to verify the actual
+session credential.
+
 The agent card shows recent policy blocks and their reasons. **Activity &
 reports** keeps the timeline. An admin can use **Pause access** on the agent
 card to stop future protected reads and proposals and invalidate pending
