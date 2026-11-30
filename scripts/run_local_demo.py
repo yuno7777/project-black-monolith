@@ -375,6 +375,7 @@ def main() -> int:
     parser.add_argument(
         "--agent-demo", action="store_true", help="Run the protected multi-step agent"
     )
+    parser.add_argument("--env-file", type=Path, default=ROOT / ".env")
     parser.add_argument("--dash-port", type=int)
     parser.add_argument("--va-port", type=int)
     parser.add_argument("--ta-port", type=int)
@@ -397,7 +398,7 @@ def main() -> int:
         )
     runner = None
     try:
-        env = load_env(ROOT / ".env", dict(os.environ))
+        env = load_env(args.env_file, dict(os.environ))
         ports = [
             arg if arg is not None else int(env.get(key, default))
             for arg, key, default in (
