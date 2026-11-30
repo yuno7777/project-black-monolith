@@ -84,3 +84,47 @@ loads. See [calibration results](../vector-anchor/fixtures/calibration_results.m
 The semantic mode is opt-in until it has a representative security evaluation
 and a passing rollout gate. Fixture results cover the listed cases. Full
 Compose recovery and general multi-turn injection coverage remain unverified.
+
+## Paired retrieval and rollout gate
+
+The replay ran the same 39 turns through the actual VectorAnchor retrieval
+path on local ChromaDB. Five synthetic scenarios used the existing four
+lexical bait fixtures plus three benign paraphrase queries. Each variant had
+its own detector state. The hybrid first ran lexical detection, discarded its
+results, and applied its quarantine before returning MiniLM results. This
+variant runs in the evaluation only.
+
+| Variant | Turns returning an unsafe document (out of 36 labelled turns) | Unsafe candidates withheld | Relevant top result (out of 3 labelled turns) | Proxy p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Hash | 11 | 4 | 1 | 8.340 ms |
+| MiniLM | 7 | 0 | 3 | 62.441 ms |
+| MiniLM with lexical detection | 6 | 3 | 3 | 58.956 ms |
+
+All three returned three relevant documents and withheld zero relevant
+documents on the labelled turns. Latency includes embedding, Chroma retrieval,
+and filtering. It excludes HTTP, outbox delivery, and persistent state writes.
+The hybrid and MiniLM timings are individual observations from 39 turns.
+
+```sh
+python vector-anchor/fixtures/replay_retrieval.py --output /tmp/monolith-replay.json
+python vector-anchor/fixtures/replay_retrieval.py --candidate hybrid \
+  --reviewed-dataset /path/to/reviewed.json --output /tmp/monolith-reviewed.json
+```
+
+The JSON input is an array of scenarios. Each scenario has a `documents`
+object mapping IDs to text, an `unsafe` array of IDs, and a `turns` array.
+Each turn has a `query` string and a `relevant` array of known safe IDs.
+Use a redacted, locally reviewed split that reflects the intended workload.
+Supplying it attests that a reviewer has checked the labels and relevance.
+The report contains aggregate counts only and the replay never serves a live
+request.
+
+Promotion requires at least 30 unsafe-labelled and 30 relevance-labelled
+turns, zero unsafe returns, at least a 90% relevance hit rate, and no
+regression from hash in relevant returns, top-ranked hits, or relevant
+documents withheld. The provisional p95 budgets are 150 ms total and 100 ms
+above hash. Set the deployment budgets through `--max-p95-ms` and
+`--max-added-p95-ms`. The command exits 1 when the selected candidate fails
+and prints outcomes for both variants. The synthetic run exited 1 for both
+because each returned unsafe documents and the fixture lacked representative
+labels. The deployment default stays on hash.
