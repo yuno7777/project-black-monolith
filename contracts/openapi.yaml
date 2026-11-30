@@ -66,7 +66,7 @@ paths:
               additionalProperties: false
               required: [agent, source, allowed]
               properties:
-                agent: { type: string, pattern: '^[a-zA-Z0-9_.-]{1,128}$' }
+                agent: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }
                 source: { type: string, pattern: '^[a-zA-Z0-9_.-]{1,128}$' }
                 allowed: { type: boolean }
       responses:

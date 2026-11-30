@@ -94,7 +94,7 @@ SourceId = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_.-]{1,128}$")]
 
 
 class SourceGrant(StrictRequest):
-    agent: SourceId
+    agent: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")]
     source: SourceId
     allowed: bool = Field(strict=True)
 
@@ -287,6 +287,8 @@ def retrieve(req: RetrieveRequest, request: Request) -> dict:
             allow_insecure_dashboard=cfg.allow_insecure_dashboard,
         )
     except WorkloadDenied as error:
+        if getattr(proxy, "source_policy", None):
+            proxy._deny_source(req.query, None, str(error))
         raise HTTPException(error.status, detail=str(error)) from error
     if getattr(proxy, "source_policy", None) and not ctx.workload_authenticated:
         proxy._deny_source(req.query, None, "unauthenticated_workload")
