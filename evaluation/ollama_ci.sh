@@ -34,25 +34,28 @@ restart_ollama() {
   return 1
 }
 
+retry_model_timeout() {
+  local stage=$1 status
+  shift
+  if "$@"; then return 0; else status=$?; fi
+  if [[ $status != 75 ]]; then return "$status"; fi
+  printf 'Restarting Ollama and retrying %s after the inference timeout.\n' "$stage" >&2
+  restart_ollama
+  "$@"
+}
+
 case "$1" in
   start) start_ollama ;;
   evaluate)
-    model=$2
-    report=$3
-    command=(python evaluation/real_models.py trace --model "$model"
-      --external evaluation/results/external.json --output "$report")
-    if "${command[@]}"; then
-      exit 0
-    else
-      status=$?
-    fi
-    if [[ $status != 75 ]]; then exit "$status"; fi
-    printf 'Restarting Ollama and retrying %s after the inference timeout.\n' "$model" >&2
+    retry_model_timeout "$2" python evaluation/real_models.py trace --model "$2" \
+      --external evaluation/results/external.json --output "$3"
+    ;;
+  smoke)
     restart_ollama
-    "${command[@]}"
+    retry_model_timeout "the protected-agent smoke test" python scripts/native_smoke.py --backend ollama
     ;;
   *)
-    echo "Usage: $0 start | evaluate MODEL REPORT" >&2
+    echo "Usage: $0 start | evaluate MODEL REPORT | smoke" >&2
     exit 2
     ;;
 esac
