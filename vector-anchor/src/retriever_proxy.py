@@ -112,6 +112,7 @@ class RetrieverProxy:
             )
             filters = {}
             if self.source_policy:
+                assert ctx is not None  # Authenticated above before embedding.
                 grants = self.source_policy.grants(ctx.tenant_id, ctx.agent_id)
                 if not grants:
                     return self._deny_source(query, ctx, "no_source_grants")

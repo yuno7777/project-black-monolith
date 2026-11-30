@@ -48,3 +48,28 @@ def test_scoped_retrieval_and_restore(tmp_path, monkeypatch, backend):
     monkeypatch.setenv("MONOLITH_SOURCE_ACCESS", "false")
     restarted = build_proxy()
     assert [r["id"] for r in restarted.retrieve("salary forecast", 5, ctx)["results"]] == ["private"]
+
+
+def test_admin_source_routes_authenticate_and_bind_tenant(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from src import main
+
+    monkeypatch.setenv("MONOLITH_CHROMA_PATH", str(tmp_path / "corpus"))
+    monkeypatch.setenv("MONOLITH_DETECTOR_STATE_PATH", str(tmp_path / "state"))
+    monkeypatch.setenv("MONOLITH_EVENT_OUTBOX_PATH", str(tmp_path / "events"))
+    monkeypatch.setenv("MONOLITH_TENANT_ID", "acme")
+    monkeypatch.setenv("MONOLITH_SOURCE_ACCESS", "true")
+    monkeypatch.setenv("MONOLITH_ADMIN_TOKEN", "module-administrator-test")
+    monkeypatch.delenv("MONOLITH_WORKLOAD_GRANTS_JSON", raising=False)
+    admin = {"authorization": "Bearer module-administrator-test", "x-monolith-tenant-id": "acme"}
+    with TestClient(main.app) as client:
+        route = "/admin/source-access"
+        assert client.get(route).status_code == 401
+        assert client.get(route, headers=admin | {"x-monolith-tenant-id": "other"}).status_code == 403
+        grant = {"agent": "support", "source": "manual", "allowed": True}
+        assert client.post(route, headers=admin, json=grant).status_code == 200
+        assert client.get(route, headers=admin).json()["grants"] == [{"agent": "support", "source": "manual"}]
+        assert client.post("/retrieve", headers={"x-monolith-agent-id": "support"},
+                           json={"query": "private text"}).status_code == 401
+        assert client.post(route, headers=admin, json=grant | {"allowed": False}).status_code == 200
+        assert client.get(route, headers=admin).json()["grants"] == []

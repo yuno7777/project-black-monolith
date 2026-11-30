@@ -238,6 +238,7 @@ def _source_admin(request: Request) -> RetrieverProxy:
 @app.get("/admin/source-access")
 def list_source_access(request: Request):
     proxy = _source_admin(request)
+    assert proxy.source_policy is not None
     return {"grants": [{"agent": agent, "source": source} for agent, source in
                        proxy.source_policy.grants(proxy.cfg.tenant_id)]}
 
@@ -245,6 +246,7 @@ def list_source_access(request: Request):
 @app.post("/admin/source-access")
 def set_source_access(req: SourceGrant, request: Request):
     proxy = _source_admin(request)
+    assert proxy.source_policy is not None
     with proxy._state_lock:
         proxy.source_policy.set(proxy.cfg.tenant_id, req.agent, req.source, req.allowed)
         proxy.emit("source_permission_changed", "info", {"agent": req.agent, "source": req.source},
@@ -255,6 +257,7 @@ def set_source_access(req: SourceGrant, request: Request):
 @app.post("/admin/source-access/migrate")
 def migrate_source(req: SourceMigration, request: Request):
     proxy = _source_admin(request)
+    assert proxy.source_policy is not None
     if len(set(req.ids)) != len(req.ids):
         raise HTTPException(422, detail="document ids must be unique")
     try:
