@@ -3,4 +3,4 @@ uvicorn[standard]>=0.52.1
 pydantic>=2.13.4
 # Only needed when MONOLITH_MODEL_BACKEND=ollama (the default 'mock' backend
 # needs nothing beyond the standard library).
-httpx>=0.28.1
+httpx>=0.29.0
