@@ -10,7 +10,7 @@ from uuid import uuid4
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from business_practice_connector import RequestError
 from business_zendesk_connector import DispatchLedger, Zendesk, reply_digest
-from fixtures.zendesk_fixture import REPLY, TICKET, ZendeskFixture
+from fixtures.zendesk_fixture import REPLY, STATUS, TICKET, ZendeskFixture
 
 
 class ZendeskConnectorTests(unittest.TestCase):
@@ -97,4 +97,30 @@ class ZendeskConnectorTests(unittest.TestCase):
         self.assertIsNone(self.ledger.reconcile(self.decision))
         self.fixture.receipts[1]["events"][0]["body"] = "Different body on duplicate receipt."
         self.assertIsNone(self.ledger.reconcile(self.decision))
+        self.assertEqual(len(self.fixture.writes), 1)
+
+    def test_status_change_rejects_stale_before_status_without_a_write(self):
+        self.fixture.status = "hold"
+        result = self.ledger.dispatch(self.decision, STATUS)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["reference"], "zendesk-status-changed")
+        self.fixture.status = "open"
+        self.assertEqual(self.ledger.dispatch(self.decision, STATUS), result)
+        self.assertFalse(self.fixture.writes)
+
+    def test_status_change_recovers_one_matching_audit_after_lost_response(self):
+        self.fixture.fail = "lost"
+        self.assert_refused(503, self.ledger.dispatch, self.decision, STATUS)
+        sent, = self.fixture.writes
+        self.assertEqual(sent["status"], "pending")
+        self.assertNotIn("comment", sent)
+        reopened = DispatchLedger(self.db, "support-tenant", self.zendesk)
+        self.assert_refused(409, reopened.dispatch, self.decision, {**STATUS, "status": "solved"})
+        event = self.fixture.receipts[0]["events"][0]
+        event["previous_value"] = "hold"
+        self.assertIsNone(reopened.reconcile(self.decision))
+        event["previous_value"] = "open"
+        receipt = reopened.reconcile(self.decision)
+        self.assertEqual(receipt["reference"], "zendesk-ticket-42-status-audit-51")
+        self.assertEqual(reopened.dispatch(self.decision, STATUS), receipt)
         self.assertEqual(len(self.fixture.writes), 1)

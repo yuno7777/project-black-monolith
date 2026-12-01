@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { isBearerToken } from "@/lib/credentials";
 import { TriageError } from "@/lib/github-triage";
 import { readJsonBody } from "@/lib/request-body";
-import { zendeskTarget, type BusinessAction } from "@/lib/business-policy";
+import { zendeskActionTarget, zendeskTarget, type BusinessAction } from "@/lib/business-policy";
 
 function configuredList(name: string): unknown[] {
   const raw = process.env[name];
@@ -169,19 +169,21 @@ export async function zendeskWorkloadTicket(target: NonNullable<ReturnType<typeo
 }
 
 export async function lookupZendeskReceipt(tenant: string, id: string, action: BusinessAction) {
-  const recipient = action.kind === "customer_reply" && !action.afterRefundId && zendeskTarget(action.recipient);
-  if (!recipient || action.kind !== "customer_reply") {
-    throw new TriageError(422, "this decision is not a Zendesk reply");
+  const recipient = zendeskActionTarget(action);
+  if (!recipient || (action.kind !== "customer_reply" && action.kind !== "zendesk_status")) {
+    throw new TriageError(422, "this decision is not a Zendesk action");
   }
   // Encode the same sorted fields and separators as the connector's existing SQLite claims.
-  const canonical = `{"body": ${JSON.stringify(action.body)}, "kind": "customer_reply", "recipient": ${JSON.stringify(action.recipient)}}`;
+  const canonical = action.kind === "zendesk_status"
+    ? `{"fromStatus": ${JSON.stringify(action.fromStatus)}, "kind": "zendesk_status", "recipient": ${JSON.stringify(action.recipient)}, "status": ${JSON.stringify(action.status)}}`
+    : `{"body": ${JSON.stringify(action.body)}, "kind": "customer_reply", "recipient": ${JSON.stringify(action.recipient)}}`;
   const digest = createHash("sha256").update(canonical).digest("hex");
   const result = await zendeskInspection(tenant, { operation: "receipt", id, digest });
   if (result.id === id) {
     if (result.status === "unresolved") return null;
     const reference = result.reference;
     if (result.status === "succeeded" && typeof reference === "string" &&
-        new RegExp(`^zendesk-ticket-${recipient.ticket}-comment-[1-9][0-9]{0,19}$`).test(reference)) {
+        new RegExp(`^zendesk-ticket-${recipient.ticket}-${action.kind === "zendesk_status" ? "status-audit" : "comment"}-[1-9][0-9]{0,19}$`).test(reference)) {
       return reference;
     }
   }

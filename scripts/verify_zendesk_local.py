@@ -13,7 +13,7 @@ from uuid import uuid4
 import verify_zendesk_pilot
 from business_practice_connector import ConnectorServer
 from business_zendesk_connector import DispatchLedger, Zendesk
-from fixtures.zendesk_fixture import REPLY, TICKET, ZendeskFixture
+from fixtures.zendesk_fixture import REPLY, STATUS, TICKET, ZendeskFixture
 from run_local_demo import ROOT, Runner, wait_health
 from verify_github_pilot import VerificationError, request, require
 
@@ -71,7 +71,7 @@ def exercise(env, logs, port):
             runner.close()
             server.shutdown()
             thread.join()
-    print("Verified Zendesk setup, exact reply, denial, replay refusal and dashboard recovery against the local API fixture.")
+    print("Verified Zendesk setup, exact reply and status change, denial, replay refusal and dashboard recovery against the local API fixture.")
 
 
 def run_workflow(api, agent, token, operator, ledger, provider, logs, *, analyst, outsider, peer):
@@ -275,3 +275,34 @@ def run_workflow(api, agent, token, operator, ledger, provider, logs, *, analyst
     decide(pending, "approve", expected=409)
     require(len(provider.writes) == 2, "An approval survived removing the ticket from the agent's permissions.")
     request(api + "/agents", operator, payload=scoped_settings)
+
+    status_request = {
+        "requestId": str(uuid4()), "caseId": "status-check", "templateId": "support", "action": STATUS,
+    }
+    request(api + "/proposals", workload, expected=403, payload=status_request)
+    request(api + "/agents", operator, payload={**scoped_settings, "allowedKinds": ["customer_reply", "zendesk_status"]})
+    denied_status = request(api + "/proposals", workload, expected=202, payload=status_request)["decision"]
+    require(decide(denied_status, "deny")["status"] == "denied", "Status decision was not denied.")
+    stale = request(api + "/proposals", workload, expected=202, payload={
+        **status_request, "requestId": str(uuid4()), "action": {**STATUS, "fromStatus": "hold"},
+    })["decision"]
+    failed = decide(stale, "approve")
+    require(failed["status"] == "failed" and failed["reference"] == "zendesk-status-changed"
+            and len(provider.writes) == 2, "Denied or stale ticket status changed at the provider.")
+
+    status_row = request(api + "/proposals", workload, expected=202, payload={
+        **status_request, "requestId": str(uuid4()),
+    })["decision"]
+    request(api + "/decisions", operator, expected=409, payload={
+        "id": status_row["id"], "digest": "0" * 64, "decision": "approve",
+    })
+    require(len(provider.writes) == 2, "A changed status approval contacted the provider.")
+    require(decide(status_row, "approve")["status"] == "uncertain", "Lost status acknowledgment was not tracked.")
+    decide(status_row, "approve", expected=409)
+    confirm_status = request(api + "/zendesk", operator, payload={
+        "operation": "confirm", "id": status_row["id"], "digest": status_row["digest"],
+    })["decision"]
+    require(confirm_status["status"] == "succeeded"
+            and confirm_status["reference"] == "zendesk-ticket-42-status-audit-53"
+            and provider.status == "pending" and len(provider.writes) == 3
+            and "comment" not in provider.writes[-1], "Reconciliation did not confirm exactly one status change.")
