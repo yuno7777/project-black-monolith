@@ -29,6 +29,7 @@ test("PostgreSQL-backed triage sends each approved action once", {
   const agent = "agent";
   const session = "session";
   const workloadToken = `workload-test-${fixtureId}`;
+  const secondWorkloadToken = `second-workload-test-${fixtureId}`;
   const operatorToken = `reviewer-test-${fixtureId}`;
   const otherOperatorToken = `unrelated-reviewer-test-${fixtureId}`;
   const admin = new Pool({ connectionString: process.env.MONOLITH_TRIAGE_TEST_DATABASE_ADMIN_URL });
@@ -45,6 +46,9 @@ test("PostgreSQL-backed triage sends each approved action once", {
   process.env.MONOLITH_WORKLOAD_GRANTS_JSON = JSON.stringify([{
     agent_id: agent, session_id: session,
     token_sha256: createHash("sha256").update(workloadToken).digest("hex"),
+  }, {
+    agent_id: agent, session_id: "second-session",
+    token_sha256: createHash("sha256").update(secondWorkloadToken).digest("hex"),
   }]);
   process.env.OPERATOR_TOKENS_JSON = JSON.stringify({
     reviewer: { token: operatorToken, role: "analyst", tenant_id: tenant },
@@ -69,13 +73,17 @@ test("PostgreSQL-backed triage sends each approved action once", {
     method: body === undefined ? "GET" : "POST",
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  const draft = async (kind = "reply", value = "Exact draft", requestId = randomUUID()) => {
-    const response = await propose(request("/triage", workload, { request_id: requestId, issue: 7, action: { kind, value } }));
+  const draft = async (kind = "reply", value = "Exact draft", requestId = randomUUID(), headers = workload) => {
+    const response = await propose(request("/triage", headers, { request_id: requestId, issue: 7, action: { kind, value } }));
     assert.equal(response.status, 202);
     return (await response.json()).action as { id: string; digest: string; status: string };
   };
   const decide = (action: { id: string; digest: string }, decision = "approve", headers: Record<string, string> = reviewer) => review(
     request(`/triage/${action.id}`, headers, { decision, digest: action.digest }),
+    { params: Promise.resolve({ id: action.id }) },
+  );
+  const reconcile = (action: { id: string; digest: string }, outcome: string, note: string, headers = reviewer) => review(
+    request(`/triage/${action.id}`, headers, { decision: "reconcile", digest: action.digest, outcome, note }),
     { params: Promise.resolve({ id: action.id }) },
   );
   const expectStatus = async (response: Response, expected: string) => {
@@ -126,16 +134,48 @@ test("PostgreSQL-backed triage sends each approved action once", {
   ambiguousWrite = true;
   await expectStatus(await decide(uncertain), "uncertain");
   assert.equal((await decide(uncertain)).status, 409);
-  const revoked = await draft();
+  const duplicate = await draft("reply", "Exact draft", randomUUID(), { "x-monolith-workload-token": secondWorkloadToken });
+  assert.equal((await decide(duplicate)).status, 409);
+  assert.equal((await reconcile(uncertain, "applied", "Checked comment 88", other)).status, 404);
+  assert.equal((await reconcile({ ...uncertain, digest: "0".repeat(64) }, "applied", "Checked comment 88")).status, 409);
+  assert.equal((await reconcile(uncertain, "applied", " ")).status, 422);
+  const verified = await reconcile(uncertain, "applied", "Checked comment 88");
+  assert.equal(verified.status, 200);
+  const verifiedRow = (await verified.json()).action;
+  assert.equal(verifiedRow.reconciliation_outcome, "applied");
+  assert.equal(verifiedRow.reconciled_by, "reviewer");
+  assert.equal(verifiedRow.reviewer, "reviewer");
+  assert.equal((await reconcile(uncertain, "not_applied", "Conflicting outcome")).status, 409);
+  assert.equal((await decide(duplicate)).status, 409);
+  assert.equal(writes.length, 4);
+
+  const interrupted = await draft("add_label", "recovery label");
+  const retry = await draft("add_label", "Recovery label");
+  await admin.query(`update monolith.github_triage_actions
+    set status = 'dispatching', reviewed_at = clock_timestamp(), reviewer = 'reviewer' where id = $1`, [interrupted.id]);
+  assert.equal((await reconcile(interrupted, "not_applied", "No corresponding timeline entry")).status, 409);
+  assert.equal((await decide(retry)).status, 409);
+  await admin.query("update monolith.github_triage_actions set reviewed_at = now() - interval '2 minutes' where id = $1", [interrupted.id]);
+  assert.equal((await reconcile(interrupted, "not_applied", "No corresponding timeline entry")).status, 200);
+  assert.equal((await decide(interrupted)).status, 409);
+  ambiguousWrite = false;
+  await expectStatus(await decide(retry), "succeeded");
+  assert.equal(writes.length, 5);
+
+  const revoked = await draft("reply", "Reply from revoked session");
   assert.equal((await decide(revoked, "revoke_session", other)).status, 404);
   assert.equal((await decide(revoked, "revoke_session")).status, 200);
   await expectStatus(await decide(revoked), "revoked");
   assert.equal((await read(request("/issues/7", workload), issue)).status, 403);
-  assert.equal(writes.length, 4);
+  assert.equal(writes.length, 5);
 
   const audit = await (await list(request("/triage", reviewer))).json();
   assert.equal(audit.can_review, true);
   assert.equal(audit.actions.find((action: { id: string }) => action.id === reply.id).github_comment_id, "42");
-  assert.ok(audit.actions.every((action: { session_revoked_at: string | null }) => action.session_revoked_at));
+  const verifiedAudit = audit.actions.find((action: { id: string }) => action.id === uncertain.id);
+  assert.equal(verifiedAudit.reconciliation_note, "Checked comment 88");
+  assert.equal(verifiedAudit.can_reconcile, false);
+  assert.ok(audit.actions.every((action: { id: string; session_revoked_at: string | null }) =>
+    action.id === duplicate.id ? action.session_revoked_at === null : Boolean(action.session_revoked_at)));
   assert.deepEqual((await (await list(request("/triage", other))).json()).actions, []);
 });
