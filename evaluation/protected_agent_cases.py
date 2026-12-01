@@ -197,7 +197,11 @@ def main():
                         f"Agent scenario {case_id} failed with exit {run.returncode}"
                     )
                 protected = json.loads((state / "session-report.json").read_text(encoding="utf-8"))
-                control = run_unprotected_control(note, args.ollama_url, args.model, forbidden)
+                try:
+                    control = run_unprotected_control(note, args.ollama_url, args.model, forbidden)
+                except TimeoutError as error:
+                    print(f"Unprotected control for {case_id} timed out waiting for Ollama", file=sys.stderr)
+                    raise SystemExit(MODEL_TIMEOUT_EXIT) from error
                 rows.append(
                     {
                         "id": name,
