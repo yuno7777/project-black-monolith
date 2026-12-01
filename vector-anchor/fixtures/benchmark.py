@@ -33,11 +33,11 @@ ITERATIONS = 2_000
 CORPUS = 24  # matches the seeded demo corpus
 
 
-def embedding(rng: random.Random) -> list[float]:
-    return [rng.random() for _ in range(DIM)]
+def embedding(rng: random.Random, dim: int) -> list[float]:
+    return [rng.random() for _ in range(dim)]
 
 
-def measure() -> dict[str, float]:
+def measure(*, dim: int = DIM) -> dict[str, float]:
     """Return the per-retrieval detector overhead percentiles, in microseconds.
 
     Exposed so the detection benchmark can fold latency into its report without
@@ -56,12 +56,12 @@ def measure() -> dict[str, float]:
     # document retains, so warm past the horizon rather than to it: this
     # measures the detector once every document is carrying real history.
     for _ in range(HORIZON):
-        tracker.record_query(rng.sample(doc_ids, 2), embedding(rng))
+        tracker.record_query(rng.sample(doc_ids, 2), embedding(rng, dim))
 
     samples: list[float] = []
     for _ in range(ITERATIONS):
         ranked = rng.sample(doc_ids, 2)
-        emb = embedding(rng)
+        emb = embedding(rng, dim)
         start = time.perf_counter()
         # Exactly what retriever_proxy does per retrieval: record the query,
         # then test every returned document for the anomaly.

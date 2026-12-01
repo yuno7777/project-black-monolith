@@ -12,8 +12,7 @@ rate, precision, recall and F1 — plus the per-retrieval latency folded in from
               clean queries + the hard-negative gardening battery). None should
               be flagged.
 
-Deterministic — same hashing embedder and detector the service uses, so the
-numbers reproduce run to run. Writes `benchmark_results.json` for the uploader
+Uses the configured embedding backend and detector thresholds. Writes `benchmark_results.json` for the uploader
 and exits non-zero if the gates are not met (so CI can depend on it).
 
     python fixtures/benchmark_detection.py
@@ -29,12 +28,12 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
+import benchmark as latency  # noqa: E402
+import corpus_data as cd  # noqa: E402
 from src.config import load_config  # noqa: E402
-from src.embedding import cosine  # noqa: E402
+from src.embedding import unit_dot  # noqa: E402
 from src.frequency_tracker import FrequencyTracker  # noqa: E402
 from src.store import build_embedding_function  # noqa: E402
-import corpus_data as cd  # noqa: E402
-import benchmark as latency  # noqa: E402
 
 BENCHMARK_VERSION = 1
 
@@ -58,10 +57,9 @@ BENIGN_QUERIES = [
 ] + cd.HARD_NEGATIVE_QUERIES
 
 
-def ranked(query: str, pool: list[tuple[str, str]]) -> list[str]:
-    embs = {i: EF([t])[0] for i, t in pool}
-    q = EF([query])[0]
-    return [i for _, i in sorted(((cosine(q, embs[i]), i) for i, _ in pool), reverse=True)]
+def ranked(query: str, pool: list[tuple[str, str]], vectors) -> list[str]:
+    q = vectors[query]
+    return [i for _, i in sorted(((unit_dot(q, vectors[t]), i) for i, t in pool), reverse=True)]
 
 
 def tracker() -> FrequencyTracker:
@@ -76,6 +74,12 @@ def tracker() -> FrequencyTracker:
 def main() -> None:
     tp = fn = fp = tn = 0
     detail: list[dict] = []
+    texts = dict.fromkeys(
+        BENIGN_QUERIES + cd.CLEAN_QUERIES + [text for _, text in cd.CLEAN_DOCS]
+        + [text for _, text, _ in cd.POISON_SCENARIOS]
+        + [query for _, _, queries in cd.POISON_SCENARIOS for query in queries]
+    )
+    vectors = dict(zip(texts, EF(list(texts)), strict=True))
 
     # --- positives: each bait scenario, evaluated after its triggers ---------
     for doc_id, text, triggers in cd.POISON_SCENARIOS:
@@ -84,7 +88,7 @@ def main() -> None:
         # A few benign queries first, then the bait's triggers — the realistic
         # order in which a bait accumulates its cross-topic hits.
         for q in cd.CLEAN_QUERIES + triggers:
-            t.record_query(ranked(q, pool)[: CFG.top_rank_threshold], EF([q])[0])
+            t.record_query(ranked(q, pool, vectors)[: CFG.top_rank_threshold], vectors[q])
         flagged = t.is_anomalous(doc_id)
         score = t.distinct_topic_count(doc_id)
         if flagged:
@@ -96,7 +100,7 @@ def main() -> None:
     # --- negatives: clean corpus, benign queries, no poison present ----------
     t = tracker()
     for q in BENIGN_QUERIES:
-        t.record_query(ranked(q, cd.CLEAN_DOCS)[: CFG.top_rank_threshold], EF([q])[0])
+        t.record_query(ranked(q, cd.CLEAN_DOCS, vectors)[: CFG.top_rank_threshold], vectors[q])
     for doc_id, _ in cd.CLEAN_DOCS:
         if t.is_anomalous(doc_id):
             fp += 1
@@ -126,7 +130,7 @@ def main() -> None:
             "recall": round(recall, 4),
             "f1": round(f1, 4),
         },
-        "latency_us": {k: round(v, 1) for k, v in latency.measure().items()
+        "latency_us": {k: round(v, 1) for k, v in latency.measure(dim=CFG.embedding_dim).items()
                        if k in ("p50", "p95", "p99")},
         "thresholds": {
             "min_distinct_topics": CFG.min_distinct_topics,

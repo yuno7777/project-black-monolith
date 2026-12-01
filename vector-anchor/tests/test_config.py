@@ -1,7 +1,6 @@
 """Startup configuration must fail early on unsafe or nonsensical values."""
 
 import pytest
-
 from src.config import load_config
 
 
@@ -82,6 +81,24 @@ def test_default_configuration_is_valid(monkeypatch):
     assert cfg.max_tracked_docs == 50_000
     assert cfg.state_flush_interval_ms == 0
     assert cfg.log_clean_retrievals is True
+
+
+def test_embedding_spaces_have_separate_default_storage_and_thresholds(monkeypatch):
+    for key in ("MONOLITH_COLLECTION", "MONOLITH_EMBEDDING_DIM", "MONOLITH_TOPIC_SIMILARITY",
+                "MONOLITH_MIN_DISTINCT_TOPICS"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("MONOLITH_DETECTOR_STATE_PATH", "state.json")
+    monkeypatch.setenv("MONOLITH_EMBEDDING", "hash")
+    legacy = load_config()
+    monkeypatch.setenv("MONOLITH_EMBEDDING", "semantic")
+    semantic = load_config()
+    assert legacy.collection_name != semantic.collection_name
+    assert legacy.detector_state_path == "state.json"
+    assert semantic.detector_state_path == "state.json.minilm-v1"
+    assert (semantic.min_distinct_topics, semantic.topic_similarity) == (4, 0.30)
+    monkeypatch.setenv("MONOLITH_EMBEDDING_DIM", "256")
+    with pytest.raises(ValueError, match="384"):
+        load_config()
 
 
 @pytest.mark.parametrize(

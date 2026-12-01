@@ -508,7 +508,7 @@ def main() -> int:
                 "MONOLITH_EVENT_OUTBOX_PATH": str(state / (module + "-outbox.db")),
                 "MONOLITH_DETECTOR_STATE_PATH": str(state / "vector-state.json"),
                 "MONOLITH_CHROMA_PATH": str(state / "chroma"),
-                "MONOLITH_EMBEDDING": "hash",
+                "MONOLITH_EMBEDDING": env.get("MONOLITH_EMBEDDING", "hash"),
                 "MONOLITH_MODEL_BACKEND": args.backend,
                 "MONOLITH_BASELINE_PATH": str(state / "baseline.json"),
             }

@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
 from pathlib import Path
 
 import yaml
 from jsonschema import Draft202012Validator, FormatChecker
-
 
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parent
@@ -321,5 +321,19 @@ def read_documented_types(path: Path) -> dict[str, str]:
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--events", type=Path, action="append", default=[],
+                        help="validate an additional JSON array of captured event envelopes")
+    args = parser.parse_args()
     validate()
     print("contract schemas, fixtures and event vocabulary: ok")
+    event_schema = validator("event-envelope.v2.schema.json")
+    for path in args.events:
+        events = load_json(path)
+        if not isinstance(events, list) or not events:
+            raise ValueError(f"{path}: expected a nonempty JSON array of event envelopes")
+        for index, event in enumerate(events, 1):
+            error = next(event_schema.iter_errors(event), None)
+            if error is not None:
+                raise ValueError(f"{path}: event {index} violates {error.json_path} ({error.validator})")
+        print(f"{path}: {len(events)} event envelopes validated")

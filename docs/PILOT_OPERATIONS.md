@@ -84,5 +84,34 @@ access to the same operators who can read that data in the dashboard.
    place to preserve review history. Keep the GitHub credential out of the
    rollback deployment. Restore a backup only if the database requires it.
 
+### Rollback with VectorAnchor source permissions
+
+When a corpus has source permissions, keep a permission-aware VectorAnchor
+running against its original Chroma volume during a dashboard rollback.
+Releases from before source permissions can read that volume but do not enforce
+its grants. Keep the original event-ingest credential and workload configuration
+so VectorAnchor can check live revocations against the rolled-back dashboard.
+
+For a dashboard rollback to a release with compatible database migrations,
+deploy only the previous dashboard. With Compose, reuse the existing project
+name and environment file. Set the GitHub credential to an empty value until
+you verify the rollback.
+
+```sh
+MONOLITH_GITHUB_TOKEN= docker compose \
+  --project-name "$COMPOSE_PROJECT_NAME" \
+  --env-file "$DEPLOYMENT_ENV" \
+  --file "$PREVIOUS_RELEASE/docker-compose.yml" \
+  up -d --no-deps --build dashboard
+```
+
+Confirm the running VectorAnchor still belongs to the permission-aware release.
+Verify retrieval with an allowed workload, one without a source grant, and a
+revoked session. Check the retained approval and event history through the
+dashboard. To restore the source-permissions dashboard, redeploy the newer
+dashboard against the same data. Re-enable write credentials after reconciliation.
+If you need to roll back VectorAnchor itself, choose a release that supports
+source permissions and verify enforcement before restoring service.
+
 Use the [developer quickstart](GITHUB_TRIAGE_QUICKSTART.md) for the pilot
 workflow and the [verification report](PILOT_VERIFICATION.md) for gate results.

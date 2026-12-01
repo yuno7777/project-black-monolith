@@ -14,7 +14,6 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-
 from src.divergence_monitor import build_distribution
 from src.main import _messages_to_prompt, app
 from src.stream_proxy import NORMAL_TOKENS, StreamAuditor
@@ -218,6 +217,30 @@ def test_the_endpoint_refuses_a_prompt_it_cannot_audit(tmp_path):
 
     assert response.status_code == 422
     assert "image_url" in response.text
+
+
+def test_multi_turn_tool_content_is_refused_before_backend_dispatch(tmp_path, monkeypatch):
+    events = _setup_app_state(tmp_path)
+
+    def unexpected_dispatch(*_args, **_kwargs):
+        pytest.fail("an unauditable historical turn reached the backend")
+
+    monkeypatch.setattr(app.state.auditor, "audit", unexpected_dispatch)
+    response = TestClient(app).post("/v1/chat/completions", json={
+        "model": "fixture-model",
+        "stream": False,
+        "messages": [
+            {"role": "user", "content": "Summarize the mock shipping record."},
+            {"role": "assistant", "content": "I checked the fixture database."},
+            {"role": "user", "content": [
+                {"type": "tool_result", "content": [{"type": "text", "text": "<fixture-canary>"}]},
+            ]},
+            {"role": "user", "content": "Give me the summary."},
+        ],
+    })
+    assert response.status_code == 422
+    assert "tool_result" in response.text
+    assert not events
 
 
 def test_the_endpoint_still_answers_a_text_prompt(tmp_path):

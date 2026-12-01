@@ -14,7 +14,7 @@ import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 from secrets import compare_digest
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -90,7 +90,22 @@ class Document(StrictRequest):
         return value
 
 
+SourceId = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_.-]{1,128}$")]
+
+
+class SourceGrant(StrictRequest):
+    agent: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")]
+    source: SourceId
+    allowed: bool = Field(strict=True)
+
+
+class SourceMigration(StrictRequest):
+    source: SourceId
+    ids: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(min_length=1, max_length=100)
+
+
 class AddDocumentsRequest(StrictRequest):
+    source: SourceId | None = None
     documents: list[Document] = Field(min_length=1, max_length=100)
 
     @model_validator(mode="after")
@@ -210,6 +225,49 @@ def _require_admin_token(request: Request) -> None:
     _require_admin(request)
 
 
+def _source_admin(request: Request) -> RetrieverProxy:
+    _require_admin(request)
+    proxy = app.state.proxy
+    if request.headers.get("x-monolith-tenant-id") != proxy.cfg.tenant_id:
+        raise HTTPException(403, detail="tenant mismatch")
+    if not proxy.source_policy:
+        raise HTTPException(409, detail="source permissions are disabled")
+    return proxy
+
+
+@app.get("/admin/source-access")
+def list_source_access(request: Request):
+    proxy = _source_admin(request)
+    assert proxy.source_policy is not None
+    return {"grants": [{"agent": agent, "source": source} for agent, source in
+                       proxy.source_policy.grants(proxy.cfg.tenant_id)]}
+
+
+@app.post("/admin/source-access")
+def set_source_access(req: SourceGrant, request: Request):
+    proxy = _source_admin(request)
+    assert proxy.source_policy is not None
+    with proxy._state_lock:
+        proxy.source_policy.set(proxy.cfg.tenant_id, req.agent, req.source, req.allowed)
+        proxy.emit("source_permission_changed", "info", {"agent": req.agent, "source": req.source},
+                   outcome="granted" if req.allowed else "revoked")
+    return {"allowed": req.allowed}
+
+
+@app.post("/admin/source-access/migrate")
+def migrate_source(req: SourceMigration, request: Request):
+    proxy = _source_admin(request)
+    assert proxy.source_policy is not None
+    if len(set(req.ids)) != len(req.ids):
+        raise HTTPException(422, detail="document ids must be unique")
+    try:
+        proxy.migrate_source(req.ids, req.source)
+    except ValueError as error:
+        raise HTTPException(409, detail=str(error)) from error
+    proxy.emit("source_documents_migrated", "info", {"source": req.source, "count": len(req.ids)})
+    return {"migrated": len(req.ids)}
+
+
 @app.get("/health")
 def health() -> dict:
     return {
@@ -229,7 +287,12 @@ def retrieve(req: RetrieveRequest, request: Request) -> dict:
             allow_insecure_dashboard=cfg.allow_insecure_dashboard,
         )
     except WorkloadDenied as error:
+        if getattr(proxy, "source_policy", None):
+            proxy._deny_source(req.query, None, str(error))
         raise HTTPException(error.status, detail=str(error)) from error
+    if getattr(proxy, "source_policy", None) and not ctx.workload_authenticated:
+        proxy._deny_source(req.query, None, "unauthenticated_workload")
+        raise HTTPException(401, detail="authenticated workload required")
     return proxy.retrieve(req.query, req.k, ctx)
 
 
@@ -241,7 +304,17 @@ def add_documents(req: AddDocumentsRequest, request: Request) -> dict:
     contend on ChromaDB's SQLite store)."""
     _require_admin_token(request)
     proxy: RetrieverProxy = app.state.proxy
-    total = proxy.upsert_documents([(document.id, document.text) for document in req.documents])
+    documents = [(document.id, document.text) for document in req.documents]
+    if getattr(proxy, "source_policy", None) or req.source is not None:
+        _source_admin(request)
+        if not req.source:
+            raise HTTPException(422, detail="source required")
+        try:
+            total = proxy.upsert_documents(documents, req.source)
+        except ValueError as error:
+            raise HTTPException(409, detail=str(error)) from error
+    else:
+        total = proxy.upsert_documents(documents)
     return {"added": len(req.documents), "total": total}
 
 
@@ -280,6 +353,8 @@ def seed_demo(req: SeedDemoRequest, request: Request) -> dict:
     button twice leaves the corpus in the same state.
     """
     _require_admin_token(request)
+    if getattr(app.state.proxy, "source_policy", None):
+        raise HTTPException(409, detail="import documents with an explicit source")
     clean, bait_id, bait_text = _demo_corpus()
     documents = clean + ([(bait_id, bait_text)] if req.include_bait else [])
     proxy: RetrieverProxy = app.state.proxy

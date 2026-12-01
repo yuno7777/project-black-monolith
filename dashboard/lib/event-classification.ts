@@ -147,6 +147,8 @@ export const EVENT_CLASSES: Record<string, EventClass> = {
   "generation_completed": "lifecycle",
   // The memory layer served a retrieval.
   "retrieval": "lifecycle",
+  "source_permission_changed": "lifecycle",
+  "source_documents_migrated": "lifecycle",
   // A layer started.
   "service_start": "lifecycle",
   // A layer stopped.

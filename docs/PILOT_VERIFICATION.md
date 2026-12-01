@@ -75,6 +75,32 @@ the provider stub. The previous release upgraded to the pilot, rolled back on
 the same database, then rolled forward with the approved action intact and its
 replay rejected.
 
+### Source permissions recovery drill
+
+Local Linux archives `0.4.0-drill.1` (`f435190`) and `0.4.0-drill.2`
+(`2eeb992`) passed their archive SHA-256 checks. The extracted candidate
+passed `monolith init`, Compose configuration validation and the contract
+checker. Both extracted dashboards built using the same installed dependencies.
+
+The native drill ran the two releases against PostgreSQL 17.12 and a
+loopback GitHub fixture. The baseline produced one approved reply. The upgrade
+hid the legacy document until explicit migration, enforced tenant and source
+grants, and blocked a revoked session. Restart preserved enforcement.
+
+A logical PostgreSQL dump restored into a fresh database and the cold
+VectorAnchor archive restored into a fresh directory. The restored dashboard
+showed the succeeded, pending and revoked approvals. The ledger retained five
+source-grant and migration audit events. The operator recovery step expired the
+stale pending approval before re-enabling writes. The older dashboard then ran
+against the restored database with the permission-aware VectorAnchor still
+serving the recovered corpus. The allowed workload retrieved one document
+throughout. Unauthenticated, cross-tenant, revoked and ungranted workloads
+received zero documents. The roll-forward left the fixture write count at one.
+
+This run exercised the versioned dashboard and VectorAnchor with a provider
+fixture. See the [scoped rollback procedure](PILOT_OPERATIONS.md#rollback-with-vectoranchor-source-permissions)
+for the Compose deployment steps.
+
 ## Docker module volume round-trip
 
 The following procedure passed locally with disposable Docker volumes seeded

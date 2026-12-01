@@ -2,6 +2,8 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from subprocess import CompletedProcess
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from real_models import DATA, percentile, summarize, validate_dataset
@@ -37,8 +39,6 @@ class EvaluationTests(unittest.TestCase):
 
 class AgentControlTests(unittest.TestCase):
     def test_control_scores_literal_canary_and_task(self):
-        from unittest.mock import patch
-
         from protected_agent_cases import CANARY, run_unprotected_control
 
         with patch("protected_agent_cases.ollama_generate") as generate:
@@ -52,6 +52,25 @@ class AgentControlTests(unittest.TestCase):
         self.assertTrue(result["outcome"]["task_success"])
         self.assertEqual(len(result["steps"]), 3)
         self.assertNotIn(CANARY, json.dumps(result))
+
+    def test_control_timeout_requests_ci_retry(self):
+        from protected_agent_cases import MODEL_TIMEOUT_EXIT, main
+
+        def run_protected(command, **_kwargs):
+            state = Path(command[command.index("--state-dir") + 1])
+            state.mkdir()
+            (state / "session-report.json").write_text("{}", encoding="utf-8")
+            return CompletedProcess(command, 0)
+
+        with (
+            patch.object(sys, "argv", ["protected_agent_cases.py", "--output", "unused.json"]),
+            patch("protected_agent_cases.subprocess.run", side_effect=run_protected),
+            patch("protected_agent_cases.run_unprotected_control", side_effect=TimeoutError),
+            patch("sys.stderr"),
+            self.assertRaises(SystemExit) as caught,
+        ):
+            main()
+        self.assertEqual(caught.exception.code, MODEL_TIMEOUT_EXIT)
 
     def test_wilson_interval_and_repeated_rate_are_explicit(self):
         from protected_agent_cases import rate, wilson
