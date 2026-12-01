@@ -13,8 +13,18 @@ before contacting GitHub. The final dispatch and session revocation use the same
 session lock. A request admitted to GitHub may finish before revocation commits.
 
 Treat `uncertain`, or a `dispatching` action left after a crash, as work that
-may have reached GitHub. Check the issue and existing comments before creating
-a fresh proposal. The service never automatically resends a consumed approval.
+may have reached GitHub. Open the issue from **GitHub approvals** and check
+the comment or issue timeline against the exact reviewed action. If the
+evidence is conclusive, use **Record GitHub verification** to record the
+observed outcome and its GitHub reference. An interrupted dispatch becomes
+eligible for verification after one minute. The record keeps the original
+approver and response alongside the verification reviewer, time and note.
+
+While an equivalent action is unresolved, another approval for the same
+change is blocked. If you verify that the change was applied, deny matching
+proposals created before verification. If you verify that it was not applied,
+a fresh proposal can be reviewed. Keep the action unresolved when the evidence
+is inconclusive. Every consumed approval stays closed to replay.
 
 ## Backup and restore
 
