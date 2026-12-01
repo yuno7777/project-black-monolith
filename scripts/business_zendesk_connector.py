@@ -1,4 +1,4 @@
-"""Dispatch approved replies to an allowlisted Zendesk sandbox and reconcile receipts."""
+"""Dispatch approved ticket actions to an allowlisted Zendesk sandbox and reconcile receipts."""
 
 import argparse
 import hashlib
@@ -20,6 +20,12 @@ SUBDOMAIN = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 RECIPIENT = re.compile(r"zendesk:(?P<subdomain>[a-z0-9-]{1,63}):(?P<ticket>[1-9][0-9]{0,17})")
 REJECTED = {400, 401, 403, 404, 409, 422, 429}
 MAX_RESPONSE = 2 * 1024 * 1024
+TARGET_STATUSES = frozenset({"open", "pending", "hold", "solved"})
+ORIGIN_STATUSES = TARGET_STATUSES | {"new"}
+
+
+class StatusChanged(Exception):
+    """The ticket no longer has the reviewed status."""
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -58,13 +64,21 @@ class Zendesk:
             raise RequestError(503, "Zendesk outcome could not be verified.") from error
         raise RequestError(503, "Zendesk returned an invalid receipt.")
 
-    def ticket_for(self, action: dict) -> int:
-        if (action.get("kind") != "customer_reply" or set(action) != {"kind", "recipient", "body"}):
-            raise RequestError(422, "This connector accepts only standalone customer replies.")
-        match = RECIPIENT.fullmatch(action["recipient"])
+    def allowed_ticket(self, recipient: str) -> int:
+        match = RECIPIENT.fullmatch(recipient)
         if not match or match["subdomain"] != self.subdomain or int(match["ticket"]) not in self.tickets:
-            raise RequestError(403, "Reply target is outside the configured Zendesk ticket allowlist.")
+            raise RequestError(403, "Target is outside the configured Zendesk ticket allowlist.")
         return int(match["ticket"])
+
+    def ticket_for(self, action: dict) -> int:
+        kind = action.get("kind")
+        if kind == "customer_reply" and set(action) == {"kind", "recipient", "body"}:
+            return self.allowed_ticket(action["recipient"])
+        if kind == "zendesk_status" and set(action) == {"kind", "recipient", "fromStatus", "status"}:
+            before, after = action["fromStatus"], action["status"]
+            if before in ORIGIN_STATUSES and after in TARGET_STATUSES and before != after:
+                return self.allowed_ticket(action["recipient"])
+        raise RequestError(422, "Expected a standalone reply or supported ticket status change.")
 
     def read_ticket(self, ticket_id: int) -> dict:
         if ticket_id not in self.tickets:
@@ -77,15 +91,21 @@ class Zendesk:
 
     def send(self, ticket_id: int, decision_id: str, action: dict, digest: str) -> str:
         ticket = self.read_ticket(ticket_id)
-        result = self.request(f"/api/v2/tickets/{ticket_id}.json", {"ticket": {
+        update = {
             "safe_update": True,
             "updated_stamp": ticket["updated_at"],
-            "comment": {"body": action["body"], "public": True},
             "metadata": {"monolith_decision_id": decision_id, "monolith_action_sha256": digest},
-        }})
+        }
+        if action["kind"] == "zendesk_status":
+            if ticket.get("status") != action["fromStatus"]:
+                raise StatusChanged
+            update["status"] = action["status"]
+        else:
+            update["comment"] = {"body": action["body"], "public": True}
+        result = self.request(f"/api/v2/tickets/{ticket_id}.json", {"ticket": update})
         reference = audit_reference(result.get("audit"), ticket_id, action["recipient"], decision_id, digest)
         if not reference:
-            raise RequestError(503, "Zendesk did not confirm the approved reply.")
+            raise RequestError(503, "Zendesk did not confirm the approved action.")
         return reference
 
     def audits(self, ticket_id: int):
@@ -137,6 +157,17 @@ def audit_reference(audit, ticket_id: int, recipient: str, decision_id: str, dig
     if not isinstance(events, list):
         return None
     comments = [event for event in events if isinstance(event, dict) and event.get("type") == "Comment"]
+    if not comments:
+        changes = [event for event in events if isinstance(event, dict) and event.get("type") == "Change"
+                   and event.get("field_name") == "status"]
+        audit_id = audit.get("id")
+        if len(changes) != 1 or type(audit_id) is not int or audit_id <= 0:
+            return None
+        before, after = changes[0].get("previous_value"), changes[0].get("value")
+        if not isinstance(before, str) or not isinstance(after, str):
+            return None
+        observed = {"kind": "zendesk_status", "recipient": recipient, "fromStatus": before, "status": after}
+        return f"zendesk-ticket-{ticket_id}-status-audit-{audit_id}" if reply_digest(observed) == digest else None
     if len(comments) != 1:
         return None
     comment = comments[0]
@@ -161,11 +192,12 @@ class DispatchLedger:
 
     def dispatch(self, decision_id: str, action: dict) -> dict:
         ticket = self.zendesk.ticket_for(action)
-        body = action["body"]
-        # Zendesk can expand placeholders or rewrite whitespace and HTML.
-        if (body != body.strip() or "<" in body or "{{" in body or "  " in body
-                or re.search(r"\n\s*\n|[\x00-\x09\x0b-\x1f\x7f]", body)):
-            raise RequestError(422, "Use plain text without placeholders, HTML, repeated spaces or blank lines.")
+        if action["kind"] == "customer_reply":
+            body = action["body"]
+            # Zendesk can expand placeholders or rewrite whitespace and HTML.
+            if (body != body.strip() or "<" in body or "{{" in body or "  " in body
+                    or re.search(r"\n\s*\n|[\x00-\x09\x0b-\x1f\x7f]", body)):
+                raise RequestError(422, "Use plain text without placeholders, HTML, repeated spaces or blank lines.")
         digest = reply_digest(action)
         with closing(sqlite3.connect(self.path)) as db, db:
             created = db.execute("""insert into zendesk_dispatch (tenant,id,recipient,digest,status)
@@ -175,13 +207,15 @@ class DispatchLedger:
                 prior = db.execute("select digest,status,reference from zendesk_dispatch where tenant=? and id=?",
                                    (self.tenant, decision_id)).fetchone()
                 if prior[0] != digest:
-                    raise RequestError(409, "Decision ID already belongs to a different reply.")
+                    raise RequestError(409, "Decision ID already belongs to a different action.")
                 if prior[2]:
                     return {"id": decision_id, "status": prior[1], "reference": prior[2]}
                 raise RequestError(503, "Decision is already claimed. Reconcile its provider receipt.")
         try:
             reference = self.zendesk.send(ticket, decision_id, action, digest)
             status = "succeeded"
+        except StatusChanged:
+            status, reference = "failed", "zendesk-status-changed"
         except urllib.error.HTTPError as error:
             if error.code not in REJECTED:
                 raise RequestError(503, "Zendesk outcome could not be verified.") from error
@@ -207,7 +241,7 @@ class DispatchLedger:
             raise RequestError(409, "The requested action differs from the dispatch claim.")
         if reference:
             return {"id": decision_id, "status": status, "reference": reference}
-        ticket = self.zendesk.ticket_for({"kind": "customer_reply", "recipient": target, "body": ""})
+        ticket = self.zendesk.allowed_ticket(target)
         reference = self.zendesk.find(ticket, target, decision_id, digest)
         return {"id": decision_id, "status": "succeeded", "reference": reference} if reference else None
 

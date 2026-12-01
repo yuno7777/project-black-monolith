@@ -20,6 +20,7 @@ TENANT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 ACTION_FIELDS = {
     "refund": {"kind", "orderId", "destination", "amountMinor", "currency"},
     "customer_reply": {"kind", "recipient", "body"},
+    "zendesk_status": {"kind", "recipient", "fromStatus", "status"},
     "crm_update": {"kind", "recordId", "field", "value"},
     "invoice_review": {"kind", "invoiceId", "note"},
 }

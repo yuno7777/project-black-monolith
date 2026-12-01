@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
 import {
   BUSINESS_TEMPLATES, DEFAULT_BUSINESS_POLICY, evaluateBusinessAction,
-  parseBusinessAction, parseBusinessPolicy, validateTemplateAction, zendeskTarget,
+  parseBusinessAction, parseBusinessPolicy, validateTemplateAction, zendeskActionTarget, zendeskTarget,
   type BusinessAction, type BusinessActionKind, type BusinessPolicy, type BusinessTemplateId,
 } from "@/lib/business-policy";
 import { usesZendeskConnector, zendeskWorkloadTicket } from "@/lib/business-connector";
@@ -133,10 +133,6 @@ export function pauseBusinessAgent(tenant: string, actor: string, agent: unknown
 
 type ZendeskTarget = NonNullable<ReturnType<typeof zendeskTarget>>;
 
-function replyTarget(action: BusinessAction) {
-  return action.kind === "customer_reply" && !action.afterRefundId ? zendeskTarget(action.recipient) : null;
-}
-
 async function findBusinessAgent(db: PoolClient, tenant: string, agent: string) {
   const {rows: [settings]} = await db.query<BusinessAgent>(`select * from monolith.business_agents
     where tenant_id=$1 and agent_id=$2`, [tenant, agent]);
@@ -230,7 +226,7 @@ export function proposeBusinessAction(workload: Workload, input: BusinessProposa
   const {tenant, agent, session} = workload;
   const digest = createHash("sha256").update(JSON.stringify([tenant,agent,session,input.requestId.toLowerCase(),
     input.caseId,template,action])).digest("hex");
-  return authorizeBusinessWorkload(workload, "propose", replyTarget(action), action, async db => {
+  return authorizeBusinessWorkload(workload, "propose", zendeskActionTarget(action), action, async db => {
     const existing = await db.query<BusinessDecision>(`select * from monolith.business_decisions
       where tenant_id=$1 and agent_id=$2 and session_id=$3 and request_id=$4`, [tenant, agent, session, input.requestId]);
     if (existing.rows[0]) {
@@ -264,7 +260,7 @@ export function readBusinessPolicy(tenant: string) {
 export function practiceBusinessAction(workload: Workload, input: {templateId: BusinessTemplateId; action: BusinessAction}) {
   const action = parseBusinessAction(input.action);
   validateTemplateAction(input.templateId, action);
-  return authorizeBusinessWorkload(workload, "practice", replyTarget(action), action, async db => {
+  return authorizeBusinessWorkload(workload, "practice", zendeskActionTarget(action), action, async db => {
     return {ok:true, ...evaluateBusinessAction(action, await currentPolicy(db, workload.tenant))};
   });
 }
@@ -353,7 +349,7 @@ export async function reviewBusinessAction(tenant: string, actor: string, teams:
     let reference: string | null = null;
     let reason: string | null = null;
     if (await sessionRevokedIn(db, tenant, row.agent_id, row.session_id)) status = "revoked";
-    else if ((reason = agentBlockReason(tenant, await findBusinessAgent(db, tenant, row.agent_id), "approve", replyTarget(row.action),
+    else if ((reason = agentBlockReason(tenant, await findBusinessAgent(db, tenant, row.agent_id), "approve", zendeskActionTarget(row.action),
       row.action.kind, row.action.kind === "customer_reply" && row.action.recipient.startsWith("zendesk:")))) status = "stale";
     else if (row.expired) status = "expired";
     else {

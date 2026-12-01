@@ -7,6 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 
 TICKET = 42
 REPLY = {"kind": "customer_reply", "recipient": "zendesk:pilot-sandbox:42", "body": "Synthetic reply.\nThanks!"}
+STATUS = {"kind": "zendesk_status", "recipient": REPLY["recipient"], "fromStatus": "open", "status": "pending"}
 
 
 class ZendeskFixture:
@@ -14,6 +15,7 @@ class ZendeskFixture:
         self.writes = []
         self.reads = []
         self.receipts = []
+        self.status = "open"
         self.fail = ""
         self.block = None
 
@@ -33,11 +35,15 @@ class ZendeskFixture:
                 started, release = self.block
                 started.set()
                 assert release.wait(5)
-            audit = {"ticket_id": TICKET, "metadata": {"custom": ticket["metadata"]}, "events": [{
-                "type": "Comment", "id": 50 + len(self.writes), **ticket["comment"],
-            }]}
-            if self.fail == "changed":
-                audit["events"][0]["body"] = "Changed by the provider."
+            audit_id = 50 + len(self.writes)
+            if "status" in ticket:
+                previous, self.status = self.status, ticket["status"]
+                event = {"type": "Change", "field_name": "status", "previous_value": previous, "value": self.status}
+            else:
+                event = {"type": "Comment", "id": audit_id, **ticket["comment"]}
+                if self.fail == "changed":
+                    event["body"] = "Changed by the provider."
+            audit = {"id": audit_id, "ticket_id": TICKET, "metadata": {"custom": ticket["metadata"]}, "events": [event]}
             self.receipts.append(audit)
             if self.fail == "lost":
                 raise TimeoutError("lost response")
@@ -49,7 +55,7 @@ class ZendeskFixture:
                 response = {"audits": [], "meta": {"has_more": True, "after_cursor": "next fixture page"}}
         else:
             self.reads.append(TICKET)
-            response = {"ticket": {"id": TICKET, "updated_at": "2026-11-22T10:00:00Z", "status": "open",
+            response = {"ticket": {"id": TICKET, "updated_at": "2026-11-22T10:00:00Z", "status": self.status,
                                    "subject": "Sandbox case", "description": "Synthetic customer question.",
                                    "requester_id": 999, "tags": ["private-fixture-tag"]}}
         return io.BytesIO(json.dumps(response).encode())

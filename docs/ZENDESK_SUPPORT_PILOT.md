@@ -1,9 +1,9 @@
 # Zendesk support pilot
 
 Connect the customer-hosted Monolith dashboard to a Zendesk sandbox using the
-bundled loopback connector. The first workflow sends an approved public reply
-to one of the synthetic tickets you allowlist. An existing support agent needs
-only its Monolith workload grant. The connector holds the Zendesk OAuth token.
+bundled loopback connector. A workload can propose a public reply or a ticket
+status change on an allowlisted synthetic ticket. The connector holds the
+Zendesk OAuth token, and each action requires its own approval.
 
 ## Configure the pilot
 
@@ -93,6 +93,27 @@ Submit a proposal with workflow `support`, a fresh `requestId`, and a
 ```json
 {"kind":"customer_reply","recipient":"zendesk:your-sandbox:42","body":"Thanks for the report. Which app version are you using?"}
 ```
+
+### Rehearse a ticket status change
+
+In the agent's permissions, enable **Change Zendesk ticket status**. Read the
+allowlisted ticket through the workload API. Submit a new proposal through
+`POST /api/business/proposals` with workflow `support`, a new request ID,
+the ticket's case ID, and an action containing the observed and desired statuses.
+
+```json
+{"kind":"zendesk_status","recipient":"zendesk:your-sandbox:42","fromStatus":"open","status":"pending"}
+```
+
+The reviewer sees the exact ticket and both statuses. If the current status
+has changed before execution, the connector records `zendesk-status-changed`
+and sends no update. A successful change records a Zendesk status audit
+reference with both reviewed values. Check for that reference before resolving
+an uncertain approval. A confirmed or uncertain approval cannot dispatch
+again. Status changes support `open`, `pending`, `hold`, and `solved` as
+destinations.
+
+### Verify delivery
 
 Use plain text with single spaces and single line breaks. Zendesk can expand
 placeholders or rewrite HTML and whitespace. The connector refuses known

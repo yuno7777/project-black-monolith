@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { BUSINESS_ACTION_TEAM_OVERRIDES, BUSINESS_CURRENCIES, BUSINESS_TEMPLATES, type BusinessAction, type BusinessPolicy } from "@/lib/business-policy";
+import { BUSINESS_ACTION_TEAM_OVERRIDES, BUSINESS_CURRENCIES, BUSINESS_TEMPLATES, ZENDESK_STATUS_ORIGINS, ZENDESK_STATUS_TARGETS, type BusinessAction, type BusinessPolicy } from "@/lib/business-policy";
 import { actionNames, businessRequest, decimalAmount, type Save } from "./business-ui";
 
 function decimals(currency: string) {
@@ -37,6 +37,12 @@ function PracticeFields({ kind, currency }: { kind: BusinessAction["kind"]; curr
       </div>;
     case "customer_reply":
       return <><label>Recipient<input name="recipient" required /></label><label>Message<textarea name="body" required /></label></>;
+    case "zendesk_status":
+      return <div className="biz-grid">
+        <label>Zendesk ticket<input name="recipient" placeholder="zendesk:sandbox:42" required /></label>
+        <label>Current status<select name="fromStatus">{ZENDESK_STATUS_ORIGINS.map((status) => <option key={status}>{status}</option>)}</select></label>
+        <label>New status<select name="status">{ZENDESK_STATUS_TARGETS.map((status) => <option key={status}>{status}</option>)}</select></label>
+      </div>;
     case "crm_update":
       return <><div className="biz-grid"><label>Record ID<input name="recordId" required /></label><label>Field<input name="field" required /></label></div><label>New value<textarea name="value" required /></label></>;
     case "invoice_review":
