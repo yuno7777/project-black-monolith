@@ -1,6 +1,8 @@
 import { useState } from "react";
+import { zendeskActionTarget } from "@/lib/business-policy";
 import type { BusinessWorkspace } from "@/lib/business-store";
 import { actionNames, ActionPreview, type Save } from "./business-ui";
+import { ZendeskRecovery } from "./ZendeskRecovery";
 
 export type Filter = "all" | "expired" | "pending" | "denied" | "changes_requested" | "uncertain" | "succeeded";
 const options: Record<Filter, string> = {
@@ -10,7 +12,7 @@ const options: Record<Filter, string> = {
 type Decision = BusinessWorkspace["decisions"][number];
 type Choice = "approve" | "deny" | "request_changes" | "confirm" | "not_applied";
 
-function DecisionReview({ item, busy, save, canReview }: { item: Decision; busy: boolean; save: Save; canReview: boolean }) {
+export function DecisionReview({ item, busy, save, canReview }: { item: Decision; busy: boolean; save: Save; canReview: boolean }) {
   const [note, setNote] = useState("");
   const [choice, setChoice] = useState<Choice | null>(null);
   const confirming = choice === "confirm" || choice === "not_applied";
@@ -26,6 +28,8 @@ function DecisionReview({ item, busy, save, canReview }: { item: Decision; busy:
     {item.reference && <p>Confirmation reference <code>{item.reference}</code></p>}
     {item.reviewer && <p>Reviewed by {item.reviewer}</p>}
     <details><summary>Action details</summary><dl className="biz-fields"><div><dt>Decision ID</dt><dd>{item.id}</dd></div><div><dt>Session</dt><dd>{item.session_id}</dd></div><div><dt>Content digest</dt><dd>{item.digest}</dd></div></dl></details>
+    {canReview && item.status === "uncertain" && zendeskActionTarget(item.action) &&
+      <ZendeskRecovery id={item.id} digest={item.digest} busy={busy} save={save} />}
     {canReview && actions.length > 0 && <div className="biz-buttons">{actions.map((value) => <button key={value} className="ghost-btn" disabled={busy} onClick={() => { setChoice(value); setNote(""); }}>{label[value]}</button>)}</div>}
     {canReview && choice && actions.includes(choice) && <form className="biz-form biz-confirm" onSubmit={async (event) => {
       event.preventDefault();

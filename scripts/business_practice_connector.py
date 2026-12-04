@@ -8,7 +8,9 @@ import re
 import sqlite3
 import sys
 import uuid
+from collections.abc import Callable
 from contextlib import closing
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -18,6 +20,7 @@ TENANT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 ACTION_FIELDS = {
     "refund": {"kind", "orderId", "destination", "amountMinor", "currency"},
     "customer_reply": {"kind", "recipient", "body"},
+    "zendesk_status": {"kind", "recipient", "fromStatus", "status"},
     "crm_update": {"kind", "recordId", "field", "value"},
     "invoice_review": {"kind", "invoiceId", "note"},
 }
@@ -98,30 +101,42 @@ def record(path: Path, tenant: str, decision_id: str, action: dict) -> dict:
     return receipt(decision_id)
 
 
-class PracticeServer(ThreadingHTTPServer):
-    def __init__(self, port: int, path: Path, tenant: str, token: str):
+class ConnectorServer(ThreadingHTTPServer):
+    def __init__(
+        self, port: int, tenant: str, token: str, dispatch: Callable[[str, dict], dict],
+        *, inspect: Callable[[str], dict] | None = None,
+    ):
         if not TENANT.fullmatch(tenant) or not TOKEN.fullmatch(token):
-            raise ValueError("A tenant ID and valid MONOLITH_PRACTICE_CONNECTOR_TOKEN are required.")
-        initialize_ledger(path)
-        self.path = path
+            raise ValueError("A tenant ID and valid connector bearer credential are required.")
         self.tenant = tenant
         self.authorization = f"Bearer {token}".encode("ascii")
-        super().__init__(("127.0.0.1", port), PracticeHandler)
+        self.dispatch = dispatch
+        self.inspect = inspect
+        super().__init__(("127.0.0.1", port), ConnectorHandler)
 
 
-class PracticeHandler(BaseHTTPRequestHandler):
-    server: PracticeServer
+class PracticeServer(ConnectorServer):
+    def __init__(self, port: int, path: Path, tenant: str, token: str):
+        initialize_ledger(path)
+        super().__init__(port, tenant, token, partial(record, path, tenant))
+
+
+class ConnectorHandler(BaseHTTPRequestHandler):
+    server: ConnectorServer
     timeout = 5
 
     def log_message(self, _format, *_args):
         pass  # Requests can contain sensitive identifiers. Use the private receipt ledger.
 
-    def read_decision(self):
-        if self.path != "/monolith":
-            raise RequestError(404, "Unknown endpoint.")
+    def authorize(self):
         auth = self.headers.get_all("Authorization", [])
         if len(auth) != 1 or not hmac.compare_digest(auth[0].encode("latin1"), self.server.authorization):
             raise RequestError(401, "Invalid credential.")
+
+    def read_decision(self):
+        if self.path != "/monolith":
+            raise RequestError(404, "Unknown endpoint.")
+        self.authorize()
         keys = self.headers.get_all("Idempotency-Key", [])
         if len(keys) != 1 or not canonical_uuid(keys[0]):
             raise RequestError(422, "Expected one UUID as the idempotency key.")
@@ -145,18 +160,30 @@ class PracticeHandler(BaseHTTPRequestHandler):
             raise RequestError(422, "Decision and idempotency key must agree.")
         if data["tenant"] != self.server.tenant:
             raise RequestError(403, "Wrong tenant.")
-        return record(self.server.path, self.server.tenant, keys[0], validated_action(data["action"]))
+        return self.server.dispatch(keys[0], validated_action(data["action"]))
+
+    def read_inspection(self):
+        if self.server.inspect is None:
+            raise RequestError(404, "Unknown endpoint.")
+        self.authorize()
+        return self.server.inspect(self.path)
+
+    def do_GET(self):
+        self.respond(self.read_inspection)
 
     def do_POST(self):
+        self.respond(self.read_decision)
+
+    def respond(self, operation):
         try:
-            result = self.read_decision()
+            result = operation()
             status = 200
         except RequestError as error:
             result, status = {"error": str(error)}, error.status
         except UnicodeError:
             result, status = {"error": "Invalid Unicode."}, 422
         except sqlite3.Error:
-            result, status = {"error": "Local rehearsal ledger unavailable."}, 503
+            result, status = {"error": "Connector receipt ledger unavailable."}, 503
         body = json.dumps(result).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")

@@ -161,7 +161,10 @@ def main():
                         print(target.read_text(encoding="utf-8"))
             else:
                 subprocess.run(
-                    ["node", "node_modules/tsx/dist/cli.mjs", "--test", "test/github-triage.test.ts"],
+                    [
+                        "node", "node_modules/tsx/dist/cli.mjs", "--test",
+                        "test/github-triage.test.ts", "test/github-policy.test.ts", "test/agent-incidents.test.ts",
+                    ],
                     cwd=ROOT / "dashboard",
                     env=env | {"MONOLITH_TRIAGE_TEST_DATABASE_ADMIN_URL": env["DATABASE_ADMIN_URL"]},
                     check=True,
@@ -175,6 +178,9 @@ def main():
                 from verify_business_local import exercise as exercise_business
 
                 exercise_business(env, state / "business-acceptance", free_port(), psql)
+                from verify_zendesk_local import exercise as exercise_zendesk
+
+                exercise_zendesk(env, state / "zendesk-acceptance", free_port())
             # The compatibility roles must stay inert on a plain database.
             roles = subprocess.run(
                 [str(directory / ("psql" + suffix)), env["DATABASE_ADMIN_URL"],

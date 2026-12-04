@@ -20,6 +20,7 @@ export async function GET(req: Request) {
     ]);
     return Response.json({
       generated_at_ms: Date.now(),
+      can_control_agents: identity.role === "admin" && identity.actor !== "auth-disabled",
       ledger,
       runtimes,
       alerting: alertConfigStatus(),

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import AgentIncidentControls from "./AgentIncidentControls";
 import { MODULE_LABELS } from "@/lib/types";
 import { Rail } from "../components/Sidebar";
 import ThemeToggle from "../components/ThemeToggle";
@@ -18,6 +19,7 @@ type Delivery = {
 
 type Operations = {
   generated_at_ms: number;
+  can_control_agents?: boolean;
   ledger: {
     database_latency_ms: number;
     total_events: number;
@@ -162,6 +164,7 @@ export default function OperationsClient() {
               <div className="card ops-kpi"><IconAlert /><span>All dead letters</span><strong className="num">{data ? deadLetters : "—"}</strong></div>
             </div>
 
+            {data?.can_control_agents && <AgentIncidentControls />}
             <section className="card ops-table-card">
               <div className="card-head">
                 <div><span className="card-title">Defense layer health</span><div className="card-meta">collector + runtime evidence</div></div>

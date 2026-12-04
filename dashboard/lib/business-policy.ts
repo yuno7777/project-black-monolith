@@ -3,19 +3,32 @@
 export const BUSINESS_CURRENCIES = ["USD", "EUR", "GBP", "CAD", "AUD", "JPY"] as const;
 type Currency = typeof BUSINESS_CURRENCIES[number];
 
+const ZENDESK_TARGET = /^zendesk:([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?):([1-9][0-9]{0,17})$/;
+
+export function zendeskTarget(value: unknown) {
+  const match = typeof value === "string" && ZENDESK_TARGET.exec(value);
+  return match && match[0] === value ? { sandbox: match[1], ticket: match[2], recipient: match[0] } : null;
+}
+
+export const ZENDESK_STATUS_TARGETS = ["open", "pending", "hold", "solved"] as const;
+export const ZENDESK_STATUS_ORIGINS = ["new", ...ZENDESK_STATUS_TARGETS] as const;
+
 export type BusinessAction =
   | { kind: "refund"; orderId: string; destination: string; amountMinor: number; currency: Currency }
   | { kind: "customer_reply"; recipient: string; body: string; afterRefundId?: string }
+  | { kind: "zendesk_status"; recipient: string; fromStatus: typeof ZENDESK_STATUS_ORIGINS[number]; status: typeof ZENDESK_STATUS_TARGETS[number] }
   | { kind: "crm_update"; recordId: string; field: string; value: string }
   | { kind: "invoice_review"; invoiceId: string; note: string };
 
 export type BusinessActionKind = BusinessAction["kind"];
 export type BusinessTemplateId = "support" | "sales" | "invoice" | "refund";
+export const BUSINESS_ACTION_TEAM_OVERRIDES = ["customer_reply", "zendesk_status", "crm_update", "invoice_review"] as const;
 export type BusinessPolicy = {
   refundThresholdMinor: number;
   currency: Currency;
   defaultTeam: string;
   financeTeam: string;
+  actionTeams?: Partial<Record<typeof BUSINESS_ACTION_TEAM_OVERRIDES[number], string>>;
 };
 
 export const DEFAULT_BUSINESS_POLICY: Readonly<BusinessPolicy> = Object.freeze({
@@ -30,7 +43,7 @@ type Template = {
 };
 
 export const BUSINESS_TEMPLATES: readonly Template[] = [
-  { id: "support", name: "Customer support", description: "Review a reply to a customer.", actionKinds: ["customer_reply"] },
+  { id: "support", name: "Customer support", description: "Review a customer reply or a Zendesk ticket status change.", actionKinds: ["customer_reply", "zendesk_status"] },
   { id: "sales", name: "Sales follow-up", description: "Review CRM updates and customer messages individually.", actionKinds: ["crm_update", "customer_reply"] },
   { id: "invoice", name: "Invoice review", description: "Send an invoice review note to the finance team for approval.", actionKinds: ["invoice_review"] },
   { id: "refund", name: "Customer refund", description: "Review a refund and a follow-up message after confirmation.", actionKinds: ["refund", "customer_reply"] },
@@ -83,13 +96,23 @@ function minorUnits(value: unknown, minimum: number): number {
 
 export function parseBusinessPolicy(input: unknown): BusinessPolicy {
   const value = object(input);
-  fields(value, ["refundThresholdMinor", "currency", "defaultTeam", "financeTeam"]);
-  return {
+  fields(value, ["refundThresholdMinor", "currency", "defaultTeam", "financeTeam"], ["actionTeams"]);
+  const policy: BusinessPolicy = {
     refundThresholdMinor: minorUnits(value.refundThresholdMinor, 0),
     currency: currency(value.currency),
     defaultTeam: team(value.defaultTeam),
     financeTeam: team(value.financeTeam),
   };
+  if ("actionTeams" in value) {
+    const overrides = object(value.actionTeams);
+    fields(overrides, [], [...BUSINESS_ACTION_TEAM_OVERRIDES]);
+    const actionTeams: NonNullable<BusinessPolicy["actionTeams"]> = {};
+    for (const kind of BUSINESS_ACTION_TEAM_OVERRIDES) {
+      if (Object.hasOwn(overrides, kind)) actionTeams[kind] = team(overrides[kind]);
+    }
+    if (Object.keys(actionTeams).length) policy.actionTeams = actionTeams;
+  }
+  return policy;
 }
 
 // Reconstruct in stable field order so JSON serialization is independent of
@@ -120,6 +143,16 @@ export function parseBusinessAction(input: unknown): BusinessAction {
       }
       return action;
     }
+    case "zendesk_status": {
+      fields(value, ["kind", "recipient", "fromStatus", "status"]);
+      const target = zendeskTarget(value.recipient);
+      const fromStatus = ZENDESK_STATUS_ORIGINS.find((status) => status === value.fromStatus);
+      const status = ZENDESK_STATUS_TARGETS.find((status) => status === value.status);
+      if (!target || !fromStatus || !status || fromStatus === status) {
+        throw new BusinessPolicyError("Choose a Zendesk ticket and two different supported statuses.");
+      }
+      return { kind, recipient: target.recipient, fromStatus, status };
+    }
     case "crm_update":
       fields(value, ["kind", "recordId", "field", "value"]);
       return {
@@ -132,6 +165,13 @@ export function parseBusinessAction(input: unknown): BusinessAction {
     default:
       throw new BusinessPolicyError("Unsupported action kind.");
   }
+}
+
+export function zendeskActionTarget(action: BusinessAction) {
+  if (action.kind === "zendesk_status" || (action.kind === "customer_reply" && !action.afterRefundId)) {
+    return zendeskTarget(action.recipient);
+  }
+  return null;
 }
 
 export function validateTemplateAction(templateId: unknown, action: BusinessAction): BusinessTemplateId {
@@ -154,6 +194,10 @@ export function evaluateBusinessAction(action: BusinessAction, policy: BusinessP
       return { reviewerTeam: policy.financeTeam, reason: "Refund exceeds the finance review threshold." };
     }
     return { reviewerTeam: policy.defaultTeam, reason: "Refund is at or below the finance review threshold." };
+  }
+  const assignedTeam = policy.actionTeams?.[action.kind];
+  if (assignedTeam) {
+    return { reviewerTeam: assignedTeam, reason: "This action has a dedicated review team." };
   }
   if (action.kind === "invoice_review") {
     return { reviewerTeam: policy.financeTeam, reason: "Invoice review requires the finance team." };

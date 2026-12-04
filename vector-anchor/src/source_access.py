@@ -20,10 +20,20 @@ class SourceAccess:
         with closing(sqlite3.connect(self.path)) as db:
             return db.execute(query + " ORDER BY agent, source", params).fetchall()
 
-    def set(self, tenant: str, agent: str, source: str, allowed: bool) -> None:
+    def set(
+        self, tenant: str, agent: str, source: str, allowed: bool, *, expected_allowed: bool | None = None
+    ) -> bool:
+        key = (tenant, agent, source)
         with closing(sqlite3.connect(self.path)) as db, db:
+            if expected_allowed is not None:
+                db.execute("BEGIN IMMEDIATE")
+                existing = db.execute(
+                    "SELECT 1 FROM grants WHERE tenant=? AND agent=? AND source=?", key
+                ).fetchone()
+                if (existing is not None) != expected_allowed:
+                    return False
             if allowed:
-                db.execute("INSERT OR IGNORE INTO grants VALUES (?,?,?)", (tenant, agent, source))
+                db.execute("INSERT OR IGNORE INTO grants VALUES (?,?,?)", key)
             else:
-                db.execute("DELETE FROM grants WHERE tenant=? AND agent=? AND source=?",
-                           (tenant, agent, source))
+                db.execute("DELETE FROM grants WHERE tenant=? AND agent=? AND source=?", key)
+            return True
