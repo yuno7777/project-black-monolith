@@ -102,13 +102,13 @@ Releases from before source permissions can read that volume but do not enforce
 its grants. Keep the original event-ingest credential and workload configuration
 so VectorAnchor can check live revocations against the rolled-back dashboard.
 
-For a dashboard rollback to a release with compatible database migrations,
-deploy only the previous dashboard. With Compose, reuse the existing project
-name and environment file. Set the GitHub credential to an empty value until
-you verify the rollback.
+For a dashboard rollback to a release with compatible database migrations
+and authorization features, deploy only the previous dashboard. With Compose,
+reuse the existing project name and environment file. Disable GitHub and
+business connector dispatch while you verify the rollback.
 
 ```sh
-MONOLITH_GITHUB_TOKEN= docker compose \
+MONOLITH_GITHUB_TOKEN= MONOLITH_BUSINESS_CONNECTORS_JSON= docker compose \
   --project-name "$COMPOSE_PROJECT_NAME" \
   --env-file "$DEPLOYMENT_ENV" \
   --file "$PREVIOUS_RELEASE/docker-compose.yml" \
@@ -122,6 +122,18 @@ dashboard. To restore the source-permissions dashboard, redeploy the newer
 dashboard against the same data. Re-enable write credentials after reconciliation.
 If you need to roll back VectorAnchor itself, choose a release that supports
 source permissions and verify enforcement before restoring service.
+
+### Compatibility for agent pauses and workflow policies
+
+Use a dashboard release that supports every active agent pause and published
+GitHub workflow policy. Before rolling back to a dashboard that predates
+agent pauses, keep affected workloads stopped for the rollback window.
+Individual revoked sessions remain recorded in PostgreSQL, and the newer
+dashboard will enforce the preserved agent pause when it returns. Keep provider
+credentials disabled throughout a rollback to a dashboard that predates the
+published policies. Check the active pause, policy revision, source grants,
+and interrupted approvals after rolling forward, before admitting workloads
+and restoring provider credentials.
 
 Use the [developer quickstart](GITHUB_TRIAGE_QUICKSTART.md) for the pilot
 workflow and the [verification report](PILOT_VERIFICATION.md) for gate results.
