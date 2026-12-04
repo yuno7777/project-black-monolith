@@ -57,6 +57,7 @@ if [ "$DASHBOARD_READY" -ne 1 ]; then
 fi
 
 SESSION="verify-cb-$(date +%s)-$$"
+AGENT="$SESSION-agent"
 BYSTANDER="verify-cb-ok-$(date +%s)-$$"
 EVENT_A=$(python -c 'import uuid;print(uuid.uuid4())')
 EVENT_B=$(python -c 'import uuid;print(uuid.uuid4())')
@@ -72,7 +73,7 @@ echo "=============================================="
 FIRST=$(curl -sf -X POST "$BASE/api/ingest" \
   -H "Authorization: Bearer $MONOLITH_EVENT_TOKEN_MCP_SHIELD" \
   -H 'Content-Type: application/json' \
-  -d "{\"event_id\":\"$EVENT_A\",\"schema_version\":2,\"timestamp_ms\":$(date +%s)000,\"module\":\"mcp-shield\",\"event_type\":\"tool_call_blocked\",\"severity\":\"critical\",\"details\":{\"probe\":\"circuit-breaker-verify\"},\"tenant_id\":\"$TENANT\",\"agent_id\":\"$SESSION-agent\",\"session_id\":\"$SESSION\",\"source\":\"module\"}")
+  -d "{\"event_id\":\"$EVENT_A\",\"schema_version\":2,\"timestamp_ms\":$(date +%s)000,\"module\":\"mcp-shield\",\"event_type\":\"tool_call_blocked\",\"severity\":\"critical\",\"details\":{\"probe\":\"circuit-breaker-verify\"},\"tenant_id\":\"$TENANT\",\"agent_id\":\"$AGENT\",\"session_id\":\"$SESSION\",\"source\":\"module\"}")
 check "one layer does not trip" "False" \
   "$(echo "$FIRST" | python -c "import sys,json;print('$SESSION' in json.load(sys.stdin).get('revoked_sessions',[]))")"
 
@@ -80,7 +81,7 @@ check "one layer does not trip" "False" \
 SECOND=$(curl -sf -X POST "$BASE/api/ingest" \
   -H "Authorization: Bearer $MONOLITH_EVENT_TOKEN_TRACE_AUDIT" \
   -H 'Content-Type: application/json' \
-  -d "{\"event_id\":\"$EVENT_B\",\"schema_version\":2,\"timestamp_ms\":$(date +%s)000,\"module\":\"trace-audit\",\"event_type\":\"reasoning_divergence_terminate\",\"severity\":\"critical\",\"details\":{\"probe\":\"circuit-breaker-verify\"},\"tenant_id\":\"$TENANT\",\"agent_id\":\"$SESSION-agent\",\"session_id\":\"$SESSION\",\"source\":\"module\"}")
+  -d "{\"event_id\":\"$EVENT_B\",\"schema_version\":2,\"timestamp_ms\":$(date +%s)000,\"module\":\"trace-audit\",\"event_type\":\"reasoning_divergence_terminate\",\"severity\":\"critical\",\"details\":{\"probe\":\"circuit-breaker-verify\"},\"tenant_id\":\"$TENANT\",\"agent_id\":\"$AGENT\",\"session_id\":\"$SESSION\",\"source\":\"module\"}")
 check "the second distinct layer trips" "True" \
   "$(echo "$SECOND" | python -c "import sys,json;print('$SESSION' in json.load(sys.stdin).get('revoked_sessions',[]))")"
 
@@ -137,20 +138,34 @@ print(urllib.request.urlopen(req, timeout=15).read().decode())
 done
 check "trace-audit terminates with session_revoked" "1" "$TA_REFUSED"
 
-# A fresh MCP-Shield process polls on startup before the delayed tool call.
-#
-# MCP-Shield is a per-session proxy: it is spawned for one agent session and
-# exits when stdin closes, so it learns which session it serves from the
-# environment rather than from a request header. The long-lived services
-# above take the session per request via X-Monolith-Session-Id, which is why
-# they read VERIFY_SESSION instead. Both names are passed here so the proxy
-# resolves the same session the other layers were revoked for.
-MCP_BODY=$($DC exec -T -e VERIFY_SESSION="$SESSION" -e MONOLITH_SESSION_ID="$SESSION" \
-  mcp-shield sh -c '
-  { sleep 2; printf "%s\n" "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"read_file\",\"arguments\":{}}}"; } \
-    | mcp-shield python fixtures/fake_mcp_server.py' 2>/dev/null)
-check "mcp-shield blocks the tool call" "1" \
-  "$(echo "$MCP_BODY" | grep -c 'circuit breaker' || true)"
+# A fresh MCP-Shield process checks its configured tenant, agent, and session
+# before handling stdin. The fixture returns method-not-found if the tool call
+# reaches it, so a missing response cannot pass as a forwarded call.
+mcp_outcome() {
+  local body
+  body=$(printf '%s\n' '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"read_file","arguments":{}}}' \
+    | $DC exec -T -e MONOLITH_TENANT_ID="$TENANT" -e MONOLITH_AGENT_ID="$1" \
+        -e MONOLITH_SESSION_ID="$SESSION" mcp-shield mcp-shield python fixtures/fake_mcp_server.py) \
+    || { echo "exec failed"; return; }
+  python -c '
+import json, sys
+try:
+    response = json.load(sys.stdin)
+    assert response["jsonrpc"] == "2.0" and response["id"] == 7
+    result = response.get("result", {})
+    if result.get("isError") is True and "circuit breaker" in result["content"][0]["text"]:
+        print("blocked")
+    elif response.get("error", {}).get("code") == -32601:
+        print("forwarded")
+    else:
+        print("unexpected response")
+except (AssertionError, ValueError, TypeError, AttributeError, KeyError, IndexError):
+    print("invalid response")
+' <<<"$body"
+}
+check "mcp-shield blocks the tool call" "blocked" "$(mcp_outcome "$AGENT")"
+check "mcp-shield forwards for another agent with the same session ID" "forwarded" \
+  "$(mcp_outcome "$AGENT-bystander")"
 
 # A bystander session with the same shape must keep working.
 BYSTANDER_BODY=$($DC exec -T vector-anchor curl -s -X POST http://localhost:8001/retrieve \
@@ -167,6 +182,7 @@ RESTORE=$(curl -sf -X DELETE -H "$AUTH_HEADER" \
   "$BASE/api/incidents/$EVENT_A/session")
 check "restore succeeds" "False" \
   "$(echo "$RESTORE" | python -c 'import sys,json;print(json.load(sys.stdin)["session"]["revoked"])')"
+check "mcp-shield forwards again after restore" "forwarded" "$(mcp_outcome "$AGENT")"
 
 RESTORED=1
 for _ in $(seq 1 40); do
