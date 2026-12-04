@@ -21,6 +21,7 @@ type Action = {
   github_status: number | null;
   github_comment_id: string | null;
   session_revoked_at: string | null;
+  blocked_by_workflow_policy?: boolean;
 };
 
 const labels = { reply: "Reply", add_label: "Add label", remove_label: "Remove label" };
@@ -122,6 +123,7 @@ export default function TriagePage() {
                   {action.reviewer ? <p className="card-meta">Reviewed by {action.reviewer} · {action.reviewed_at}</p> : null}
                   {action.github_status ? <p className="card-meta">GitHub HTTP {action.github_status}{action.github_comment_id ? ` · Comment ${action.github_comment_id}` : ""}</p> : null}
                   {action.status === "pending" ? <p className="card-meta">Expires {action.expires_at}</p> : null}
+                  {action.blocked_by_workflow_policy && <p className="card-meta">The workflow policy blocked dispatch.</p>}
                   {action.session_revoked_at ? <p className="card-meta">Session revoked {action.session_revoked_at}</p> : null}
                   {canReview ? (
                     <div className="topbar-right" style={{ justifyContent: "flex-start", marginTop: "12px" }}>
