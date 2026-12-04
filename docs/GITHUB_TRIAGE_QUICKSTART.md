@@ -76,3 +76,22 @@ Each optional evidence file is created after its check passes. It records the
 test target, verified checks, action IDs and digests, and audit outcomes. It
 omits credentials, request headers, and the comment text. Use a new filename
 for each successful check and keep both files with the pilot verification report.
+## Set an issue-management policy
+
+In **Connect your agent → Workflow templates → GitHub issue management**,
+load the agent ID from its workload grant. The initial draft enables issue
+reads. Select which exact changes the agent can propose, then enter the
+operator IDs allowed to approve them. Each named approver also needs the
+dashboard analyst or admin role.
+
+Enter a reviewer ID and select **Preview policy** to compare issue reading,
+reply and label proposals, and that reviewer's approval decisions for the
+same agent. Preview runs without contacting GitHub. Publish the draft when
+the displayed differences are correct. A newer revision requires a fresh
+preview. Approvals still apply to one exact proposal. The dashboard checks
+the published policy again before provider dispatch.
+
+An agent without a published revision uses the deployment's existing issue
+permissions. A published policy applies only to that agent in the configured
+repository. A lost credential, revoked session, or denied approval still
+blocks the request even when the template permits its action.

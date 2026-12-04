@@ -1,5 +1,6 @@
 import { withTenantDb } from "@/lib/db";
 import { actionDigest, readIssue, TriageError, writeIssue, type GitHubAction, type githubConfig, type Workload } from "@/lib/github-triage";
+import { currentGitHubPolicy, githubPolicyDecision, lockGitHubPolicy } from "@/lib/github-policy";
 import { lockSession, revokeSession, sessionRevokedIn } from "@/lib/incident-store";
 
 type Status = "pending" | "denied" | "dispatching" | "succeeded" | "failed" | "uncertain" | "expired" | "revoked";
@@ -32,6 +33,11 @@ export async function proposeAction(workload: Workload, requestId: string, repos
   return withTenantDb(tenant, async (db) => {
     await lockSession(db, tenant, agent, session);
     if (await sessionRevokedIn(db, tenant, agent, session)) throw new TriageError(403, "workload session is revoked");
+    await lockGitHubPolicy(db, tenant, agent);
+    const { policy } = await currentGitHubPolicy(db, tenant, agent);
+    if (githubPolicyDecision(policy, "propose", action.kind) === "blocked") {
+      throw new TriageError(403, "the agent workflow policy blocks this proposal");
+    }
     const inserted = await db.query<TriageRow>(
       `insert into monolith.github_triage_actions
          (tenant_id, agent_id, session_id, request_id, repository, issue, kind, value, digest)
@@ -142,6 +148,10 @@ export async function reviewAction(
     }
     if (row.status !== "pending") throw new TriageError(409, "the action has already been decided");
     if (decision === "approve" && !row.expired) {
+      const { policy } = await currentGitHubPolicy(db, tenant, row.agent_id);
+      if (githubPolicyDecision(policy, "approve", row.kind, reviewer) === "blocked") {
+        throw new TriageError(403, "the agent workflow policy blocks this approval");
+      }
       const prior = await db.query<{ reconciliation_outcome: ReconciliationOutcome | null }>(
         `select reconciliation_outcome from monolith.github_triage_actions
           where tenant_id = $1 and id <> $2 and lower(repository) = lower($3)
@@ -174,6 +184,7 @@ export async function reviewAction(
   // inspect a dispatching record, but must never issue another write.
   return withTenantDb(tenant, async (db) => {
     await lockSession(db, tenant, claimed.agent_id, claimed.session_id);
+    await lockGitHubPolicy(db, tenant, claimed.agent_id);
     const result = await db.query<TriageRow>(
       `select *, expires_at <= clock_timestamp() as expired from monolith.github_triage_actions
         where tenant_id = $1 and id = $2 for update`, [tenant, id],
@@ -181,6 +192,7 @@ export async function reviewAction(
     const action = result.rows[0];
     if (action.status !== "dispatching" || action.reconciliation_outcome) return action;
     let status: Status = "failed";
+    let forbiddenByPolicy = false;
     let githubStatus: number | null = null;
     let commentId: string | null = null;
     if (action.expired) {
@@ -188,12 +200,16 @@ export async function reviewAction(
     } else if (await sessionRevokedIn(db, tenant, claimed.agent_id, claimed.session_id)) {
       status = "revoked";
     } else {
+      const { policy } = await currentGitHubPolicy(db, tenant, claimed.agent_id);
+      forbiddenByPolicy = githubPolicyDecision(policy, "approve", claimed.kind, reviewer) === "blocked";
       let issueConfirmed = false;
-      try {
-        await readIssue(config, claimed.issue);
-        issueConfirmed = true;
-      } catch {
-        // No write was attempted.
+      if (!forbiddenByPolicy) {
+        try {
+          await readIssue(config, claimed.issue);
+          issueConfirmed = true;
+        } catch {
+          // No write was attempted.
+        }
       }
       if (issueConfirmed) {
         const deadline = await db.query<{ expired: boolean }>(
@@ -219,8 +235,9 @@ export async function reviewAction(
     }
     const updated = await db.query<TriageRow>(
       `update monolith.github_triage_actions set status = $3, finished_at = clock_timestamp(),
-              github_status = $4, github_comment_id = $5 where tenant_id = $1 and id = $2 returning *`,
-      [tenant, id, status, githubStatus, commentId],
+              github_status = $4, github_comment_id = $5, blocked_by_workflow_policy = $6
+        where tenant_id = $1 and id = $2 returning *`,
+      [tenant, id, status, githubStatus, commentId, forbiddenByPolicy],
     );
     return updated.rows[0];
   });

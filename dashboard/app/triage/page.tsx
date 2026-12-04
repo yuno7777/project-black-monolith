@@ -27,6 +27,7 @@ type Action = {
   reconciliation_note: string | null;
   reconciled_by: string | null;
   reconciled_at: string | null;
+  blocked_by_workflow_policy?: boolean;
 };
 
 type Decision = { decision: "approve" | "deny" | "revoke_session" } |
@@ -136,6 +137,7 @@ export default function TriagePage() {
                   {action.reviewer ? <p className="card-meta">Reviewed by {action.reviewer} · {action.reviewed_at}</p> : null}
                   {action.github_status ? <p className="card-meta">GitHub HTTP {action.github_status}{action.github_comment_id ? ` · Comment ${action.github_comment_id}` : ""}</p> : null}
                   {action.status === "pending" ? <p className="card-meta">Expires {action.expires_at}</p> : null}
+                  {action.blocked_by_workflow_policy && <p className="card-meta">The workflow policy blocked dispatch.</p>}
                   {action.session_revoked_at ? <p className="card-meta">Session revoked {action.session_revoked_at}</p> : null}
                   {action.reconciliation_outcome ? <dl className="card-meta">
                     <dt>{action.reconciliation_outcome === "applied" ? "Reviewer verified the change was applied" : "Reviewer verified the change was not applied"}</dt>

@@ -69,8 +69,10 @@ paths:
                 agent: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }
                 source: { type: string, pattern: '^[a-zA-Z0-9_.-]{1,128}$' }
                 allowed: { type: boolean }
+                expected_allowed: { type: [boolean, 'null'], description: Reject a stale source access preview when supplied. }
       responses:
         "200": { description: Permission change committed. }
+        "409": { description: The source permission changed after preview, or source permissions are disabled. }
   /admin/source-access/migrate:
     post:
       operationId: migrateDocumentSource
@@ -291,6 +293,51 @@ paths:
         "401": { description: The workload credential is invalid. }
         "403": { description: Workload claims conflict or the session is revoked. }
         "404": { description: The issue was not found. }
+  /api/github/policy:
+    get:
+      operationId: readGitHubWorkflowPolicy
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: agent
+          in: query
+          required: true
+          schema: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }
+      responses:
+        "200": { description: Current policy and publication revision for the agent. }
+    post:
+      operationId: changeGitHubWorkflowPolicy
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [agent, operation, policy]
+              additionalProperties: false
+              properties:
+                agent: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }
+                operation: { type: string, enum: [preview, publish] }
+                reviewer: { type: string, minLength: 1, maxLength: 128 }
+                expectedRevision: { type: integer, minimum: 0 }
+                policy:
+                  type: object
+                  required: [issueReads, actions, reviewers]
+                  additionalProperties: false
+                  properties:
+                    issueReads: { type: boolean }
+                    actions:
+                      type: array
+                      uniqueItems: true
+                      items: { type: string, enum: [reply, add_label, remove_label] }
+                    reviewers:
+                      type: array
+                      uniqueItems: true
+                      maxItems: 50
+                      items: { type: string, minLength: 1, maxLength: 128 }
+      responses:
+        "200": { description: Read-only comparison or newly published policy. }
+        "409": { description: The active revision changed after preview. }
   /api/github/triage:
     get:
       operationId: listGitHubTriageActions

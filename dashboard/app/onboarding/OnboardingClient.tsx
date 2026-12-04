@@ -5,6 +5,8 @@ import { useCallback, useEffect, useState } from "react";
 import { Rail } from "../components/Sidebar";
 import ThemeToggle from "../components/ThemeToggle";
 import SourcePermissions from "./SourcePermissions";
+import GitHubWorkflowPolicy from "./GitHubWorkflowPolicy";
+import "./workflow-policies.css";
 import OperatorBadge from "../components/OperatorBadge";
 import { IconCheck, IconPlug, ModuleGlyph } from "../components/Icons";
 import { MODULE_LABELS } from "@/lib/types";
@@ -356,8 +358,17 @@ export default function OnboardingClient() {
                 </div>
               )}
             </section>
+            {canSeed && <section className="workflow-policies" aria-label="Workflow templates">
+              <h2>Workflow templates</h2>
+              <GitHubWorkflowPolicy />
+              <SourcePermissions />
+              <div className="card workflow-policy">
+                <h3>Support triage</h3>
+                <p>Choose a support reviewer team and rehearse a proposed customer reply.</p>
+                <Link className="onb-link" href="/business">Open support policies</Link>
+              </div>
+            </section>}
           </div>
-          {canSeed && <SourcePermissions />}
         </main>
       </div>
     </div>

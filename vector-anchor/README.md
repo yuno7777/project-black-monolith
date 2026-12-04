@@ -233,5 +233,8 @@ curl --fail-with-body "${headers[@]}" "$VECTOR_ANCHOR_URL/admin/source-access/mi
 ```
 
 In the dashboard, open **Connect your agent → Document source permissions**.
-Grant the agent access to the imported source. Revoke access from the same list.
+Under **Workflow templates → Internal knowledge lookup**, enter the agent
+and source and compare the current and draft access before applying a change.
+Preview a revocation from the grant list. If the current grant differs
+from your preview, refresh the current access and preview again.
 The event feed records permission changes and retrieval decisions.
