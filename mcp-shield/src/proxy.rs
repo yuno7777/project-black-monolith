@@ -602,6 +602,20 @@ async fn forward_agent_to_server(
         }
         match JsonRpcMessage::parse(&line) {
             Ok(msg) => {
+                // A revoked session may not execute tools at all, so this
+                // check runs before forwarding or executing a secret-bound call.
+                if let Some(blocked_resp_line) = inspect_revoked_session_tool_call(&msg, mode) {
+                    let mut out = stdout.lock().await;
+                    out.write_all(blocked_resp_line.as_bytes())
+                        .await
+                        .context("writing revoked-session response to stdout")?;
+                    out.write_all(b"\n")
+                        .await
+                        .context("writing newline to stdout")?;
+                    out.flush().await.context("flushing stdout")?;
+                    continue;
+                }
+
                 // Secret-bound tool interception.
                 //
                 // A `tools/call` for a policy-bound tool is answered HERE and
@@ -645,20 +659,6 @@ async fn forward_agent_to_server(
                             }
                         }
                     }
-                }
-
-                // A revoked session may not execute tools at all, so this
-                // check runs before the argument DLP scan.
-                if let Some(blocked_resp_line) = inspect_revoked_session_tool_call(&msg, mode) {
-                    let mut out = stdout.lock().await;
-                    out.write_all(blocked_resp_line.as_bytes())
-                        .await
-                        .context("writing revoked-session response to stdout")?;
-                    out.write_all(b"\n")
-                        .await
-                        .context("writing newline to stdout")?;
-                    out.flush().await.context("flushing stdout")?;
-                    continue;
                 }
 
                 // Outbound `tools/call` argument DLP & exfiltration scan.

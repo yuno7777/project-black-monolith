@@ -161,7 +161,7 @@ def main():
                         print(target.read_text(encoding="utf-8"))
             else:
                 subprocess.run(
-                    ["node", "node_modules/tsx/dist/cli.mjs", "--test", "test/github-triage.test.ts"],
+                    ["node", "node_modules/tsx/dist/cli.mjs", "--test", "test/github-triage.test.ts", "test/agent-incidents.test.ts"],
                     cwd=ROOT / "dashboard",
                     env=env | {"MONOLITH_TRIAGE_TEST_DATABASE_ADMIN_URL": env["DATABASE_ADMIN_URL"]},
                     check=True,

@@ -1,0 +1,59 @@
+import { pauseAgent, readAgentIncident, resumeAgent, validIncidentAgent } from "@/lib/agent-incidents";
+import { TriageError } from "@/lib/github-triage";
+import { jsonBodyError, readJsonBody } from "@/lib/request-body";
+import { requireOperator } from "@/lib/route-auth";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+async function admin(req: Request) {
+  const identity = await requireOperator(req, "admin");
+  if (identity instanceof Response) return identity;
+  if (identity.actor === "auth-disabled") return Response.json({ error: "operator authentication is required" }, { status: 403 });
+  return identity;
+}
+
+function unavailable(error: unknown) {
+  if (error instanceof TriageError) return Response.json({ error: error.message }, { status: error.status });
+  console.error("agent incident operation failed", error);
+  return Response.json({ error: "agent incident controls are temporarily unavailable" }, { status: 503 });
+}
+
+export async function GET(req: Request) {
+  const identity = await admin(req);
+  if (identity instanceof Response) return identity;
+  const query = new URL(req.url).searchParams;
+  const agent = query.get("agent");
+  if (!validIncidentAgent(agent)) return Response.json({ error: "a valid agent ID is required" }, { status: 422 });
+  try {
+    const evidence = await readAgentIncident(identity.tenant_id, agent);
+    const headers: Record<string, string> = { "Cache-Control": "no-store" };
+    if (query.get("download") === "1") {
+      headers["Content-Disposition"] = `attachment; filename="agent-incident-${agent.replaceAll(":", "_")}.json"`;
+    }
+    return Response.json(evidence, { headers });
+  } catch (error) {
+    return unavailable(error);
+  }
+}
+
+export async function POST(req: Request) {
+  const identity = await admin(req);
+  if (identity instanceof Response) return identity;
+  try {
+    const body = await readJsonBody(req, 4096) as Record<string, unknown> | null;
+    if (body && validIncidentAgent(body.agent) && body.operation === "pause" && Object.keys(body).length === 3 &&
+        typeof body.reason === "string" && body.reason.trim() &&
+        !body.reason.includes("\0") && Buffer.byteLength(body.reason.trim(), "utf8") <= 512) {
+      const pause = await pauseAgent(identity.tenant_id, body.agent, identity.actor, body.reason.trim());
+      return Response.json({ pause });
+    }
+    if (body && validIncidentAgent(body.agent) && body.operation === "resume" && Object.keys(body).length === 2) {
+      const pause = await resumeAgent(identity.tenant_id, body.agent, identity.actor);
+      return Response.json({ pause });
+    }
+    return Response.json({ error: "specify an agent and a pause reason or resume operation" }, { status: 422 });
+  } catch (error) {
+    return jsonBodyError(error) ?? unavailable(error);
+  }
+}
