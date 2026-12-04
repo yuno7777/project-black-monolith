@@ -342,15 +342,24 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              required: [digest, decision]
-              additionalProperties: false
-              properties:
-                digest: { type: string, pattern: '^[a-f0-9]{64}$' }
-                decision: { type: string, enum: [approve, deny, revoke_session] }
+              oneOf:
+                - type: object
+                  required: [digest, decision]
+                  additionalProperties: false
+                  properties:
+                    digest: { type: string, pattern: '^[a-f0-9]{64}$' }
+                    decision: { type: string, enum: [approve, deny, revoke_session] }
+                - type: object
+                  required: [digest, decision, outcome, note]
+                  additionalProperties: false
+                  properties:
+                    digest: { type: string, pattern: '^[a-f0-9]{64}$' }
+                    decision: { const: reconcile }
+                    outcome: { type: string, enum: [applied, not_applied] }
+                    note: { type: string, minLength: 1, maxLength: 2048 }
       responses:
-        "200": { description: The recorded action outcome or the session revocation. }
-        "409": { description: The proposal does not match or the approval is already consumed. }
+        "200": { description: The action outcome, session revocation, or reviewer verification. }
+        "409": { description: The proposal conflicts with a prior decision or unresolved matching write. }
   /api/ingest:
     post:
       operationId: ingestSecurityEvents

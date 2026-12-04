@@ -1,5 +1,5 @@
 import { githubConfig, TriageError, triageResponse } from "@/lib/github-triage";
-import { reviewAction, revokeActionSession, triageId } from "@/lib/github-triage-store";
+import { reconcileAction, reviewAction, revokeActionSession, triageId } from "@/lib/github-triage-store";
 import { jsonBodyError, readJsonBody } from "@/lib/request-body";
 import { requireOperator } from "@/lib/route-auth";
 
@@ -11,9 +11,23 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   if (operator instanceof Response) return operator;
   try {
     const { id } = await params;
-    const body = await readJsonBody(req, 1024) as Record<string, unknown> | null;
-    if (!body || Object.keys(body).length !== 2 || typeof body.digest !== "string" ||
-        !/^[a-f0-9]{64}$/.test(body.digest) ||
+    const body = await readJsonBody(req, 4096) as Record<string, unknown> | null;
+    if (!body || typeof body.digest !== "string" || !/^[a-f0-9]{64}$/.test(body.digest)) {
+      throw new TriageError(422, "a digest and review decision are required");
+    }
+    if (body.decision === "reconcile") {
+      if (operator.actor === "auth-disabled") throw new TriageError(503, "GitHub triage is unavailable");
+      if (Object.keys(body).length !== 4 || (body.outcome !== "applied" && body.outcome !== "not_applied") ||
+          typeof body.note !== "string" || !body.note.trim() ||
+          Buffer.byteLength(body.note.trim(), "utf8") > 2048 || body.note.includes("\0")) {
+        throw new TriageError(422, "a GitHub outcome and verification note are required");
+      }
+      const action = await reconcileAction(
+        operator.tenant_id, triageId(id), body.digest, body.outcome, body.note.trim(), operator.actor,
+      );
+      return Response.json({ action });
+    }
+    if (Object.keys(body).length !== 2 ||
         (body.decision !== "approve" && body.decision !== "deny" && body.decision !== "revoke_session")) {
       throw new TriageError(422, "a digest and review decision are required");
     }
