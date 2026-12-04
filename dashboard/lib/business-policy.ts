@@ -3,6 +3,13 @@
 export const BUSINESS_CURRENCIES = ["USD", "EUR", "GBP", "CAD", "AUD", "JPY"] as const;
 type Currency = typeof BUSINESS_CURRENCIES[number];
 
+const ZENDESK_TARGET = /^zendesk:([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?):([1-9][0-9]{0,17})$/;
+
+export function zendeskTarget(value: unknown) {
+  const match = typeof value === "string" && ZENDESK_TARGET.exec(value);
+  return match && match[0] === value ? { sandbox: match[1], ticket: match[2], recipient: match[0] } : null;
+}
+
 export type BusinessAction =
   | { kind: "refund"; orderId: string; destination: string; amountMinor: number; currency: Currency }
   | { kind: "customer_reply"; recipient: string; body: string; afterRefundId?: string }
@@ -11,11 +18,13 @@ export type BusinessAction =
 
 export type BusinessActionKind = BusinessAction["kind"];
 export type BusinessTemplateId = "support" | "sales" | "invoice" | "refund";
+export const BUSINESS_ACTION_TEAM_OVERRIDES = ["customer_reply", "crm_update", "invoice_review"] as const;
 export type BusinessPolicy = {
   refundThresholdMinor: number;
   currency: Currency;
   defaultTeam: string;
   financeTeam: string;
+  actionTeams?: Partial<Record<typeof BUSINESS_ACTION_TEAM_OVERRIDES[number], string>>;
 };
 
 export const DEFAULT_BUSINESS_POLICY: Readonly<BusinessPolicy> = Object.freeze({
@@ -83,13 +92,23 @@ function minorUnits(value: unknown, minimum: number): number {
 
 export function parseBusinessPolicy(input: unknown): BusinessPolicy {
   const value = object(input);
-  fields(value, ["refundThresholdMinor", "currency", "defaultTeam", "financeTeam"]);
-  return {
+  fields(value, ["refundThresholdMinor", "currency", "defaultTeam", "financeTeam"], ["actionTeams"]);
+  const policy: BusinessPolicy = {
     refundThresholdMinor: minorUnits(value.refundThresholdMinor, 0),
     currency: currency(value.currency),
     defaultTeam: team(value.defaultTeam),
     financeTeam: team(value.financeTeam),
   };
+  if ("actionTeams" in value) {
+    const overrides = object(value.actionTeams);
+    fields(overrides, [], [...BUSINESS_ACTION_TEAM_OVERRIDES]);
+    const actionTeams: NonNullable<BusinessPolicy["actionTeams"]> = {};
+    for (const kind of BUSINESS_ACTION_TEAM_OVERRIDES) {
+      if (Object.hasOwn(overrides, kind)) actionTeams[kind] = team(overrides[kind]);
+    }
+    if (Object.keys(actionTeams).length) policy.actionTeams = actionTeams;
+  }
+  return policy;
 }
 
 // Reconstruct in stable field order so JSON serialization is independent of
@@ -154,6 +173,10 @@ export function evaluateBusinessAction(action: BusinessAction, policy: BusinessP
       return { reviewerTeam: policy.financeTeam, reason: "Refund exceeds the finance review threshold." };
     }
     return { reviewerTeam: policy.defaultTeam, reason: "Refund is at or below the finance review threshold." };
+  }
+  const assignedTeam = policy.actionTeams?.[action.kind];
+  if (assignedTeam) {
+    return { reviewerTeam: assignedTeam, reason: "This action has a dedicated review team." };
   }
   if (action.kind === "invoice_review") {
     return { reviewerTeam: policy.financeTeam, reason: "Invoice review requires the finance team." };

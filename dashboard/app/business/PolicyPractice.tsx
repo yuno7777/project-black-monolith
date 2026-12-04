@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { BUSINESS_CURRENCIES, BUSINESS_TEMPLATES, type BusinessAction, type BusinessPolicy } from "@/lib/business-policy";
+import { BUSINESS_ACTION_TEAM_OVERRIDES, BUSINESS_CURRENCIES, BUSINESS_TEMPLATES, type BusinessAction, type BusinessPolicy } from "@/lib/business-policy";
 import { actionNames, businessRequest, decimalAmount, type Save } from "./business-ui";
 
 function decimals(currency: string) {
@@ -15,7 +15,18 @@ function minorUnits(raw: string, currency: string) {
   return result;
 }
 
-type PracticeResult = { ok: boolean; reason: string; reviewerTeam?: string };
+type PracticeRoute = { ok: true; reason: string; reviewerTeam: string; configuredReviewers: number } | { ok: false; reason: string };
+type PracticeResult = { current: PracticeRoute; draft: PracticeRoute };
+
+function PracticeOutcome({ title, outcome }: { title: string; outcome: PracticeRoute }) {
+  return <div className="biz-form">
+    <h3>{title}</h3>
+    <strong>{outcome.ok ? `Review team · ${outcome.reviewerTeam}` : "Action blocked"}</strong>
+    <p>{outcome.reason}</p>
+    {outcome.ok && <p>{outcome.configuredReviewers === 0 ? "No reviewers configured for this team." :
+      `${outcome.configuredReviewers} configured ${outcome.configuredReviewers === 1 ? "reviewer" : "reviewers"}`}</p>}
+  </div>;
+}
 
 function PracticeFields({ kind, currency }: { kind: BusinessAction["kind"]; currency: string }) {
   switch (kind) {
@@ -38,13 +49,18 @@ export function PolicyPractice({ policy, admin, busy, save }: { policy: Business
   const [threshold, setThreshold] = useState(decimalAmount(policy.refundThresholdMinor, policy.currency));
   const [defaultTeam, setDefaultTeam] = useState(policy.defaultTeam);
   const [financeTeam, setFinanceTeam] = useState(policy.financeTeam);
+  const [actionTeams, setActionTeams] = useState(policy.actionTeams ?? {});
+  const [sampleCurrency, setSampleCurrency] = useState(policy.currency);
   const [template, setTemplate] = useState<(typeof BUSINESS_TEMPLATES)[number]>(() => BUSINESS_TEMPLATES.find((item) => item.id === "refund") ?? BUSINESS_TEMPLATES[0]);
   const [kind, setKind] = useState<BusinessAction["kind"]>("refund");
   const [result, setResult] = useState<PracticeResult | null>(null);
   const [error, setError] = useState("");
   const [running, setRunning] = useState(false);
   function draft() {
-    return { refundThresholdMinor: minorUnits(threshold, currency), currency, defaultTeam, financeTeam };
+    return {
+      refundThresholdMinor: minorUnits(threshold, currency), currency, defaultTeam, financeTeam,
+      actionTeams: Object.fromEntries(Object.entries(actionTeams).filter(([, value]) => value !== "")),
+    };
   }
   return <>
     <form className="biz-panel biz-form" onChange={() => setResult(null)} onSubmit={async (event) => {
@@ -53,14 +69,24 @@ export function PolicyPractice({ policy, admin, busy, save }: { policy: Business
       catch (failure) { setError((failure as Error).message); }
     }}>
       <h2>Approval policy</h2>
-      <p>Refunds above this threshold go to finance. Invoice reviews also go to finance.</p>
+      <p>Refunds above the threshold go to the finance team. Other refunds go to the default team.</p>
+      <fieldset disabled={busy || running} className="biz-form">
       <div className="biz-grid">
         <label>Refund threshold<input required inputMode="decimal" value={threshold} onChange={(event) => setThreshold(event.target.value)} /></label>
         <label>Currency<select value={currency} onChange={(event) => setCurrency(event.target.value as typeof currency)}>{BUSINESS_CURRENCIES.map((code) => <option key={code}>{code}</option>)}</select></label>
         <label>Default review team<input required value={defaultTeam} onChange={(event) => setDefaultTeam(event.target.value)} /></label>
         <label>Finance review team<input required value={financeTeam} onChange={(event) => setFinanceTeam(event.target.value)} /></label>
       </div>
-      {admin && <div><button className="biz-primary" disabled={busy || running}>Save policy</button></div>}
+      <fieldset className="biz-form">
+        <legend>Dedicated review teams</legend>
+        <div className="biz-grid">{BUSINESS_ACTION_TEAM_OVERRIDES.map((action) => <label key={action}>{actionNames[action]}
+          <input value={actionTeams[action] ?? ""} placeholder={action === "invoice_review" ? financeTeam : defaultTeam}
+            onChange={(event) => setActionTeams({ ...actionTeams, [action]: event.target.value })} />
+        </label>)}</div>
+        <p>Leave a team blank to use the finance team for invoices or the default team for other actions.</p>
+      </fieldset>
+      {admin && <div><button className="biz-primary">Save policy</button></div>}
+      </fieldset>
     </form>
     <form className="biz-panel biz-form" onChange={() => setResult(null)} onSubmit={async (event) => {
       event.preventDefault();
@@ -68,13 +94,13 @@ export function PolicyPractice({ policy, admin, busy, save }: { policy: Business
       try {
         const fields = Object.fromEntries(new FormData(event.currentTarget));
         const { amount, ...actionFields } = fields;
-        const action = kind === "refund" ? { kind, ...actionFields, amountMinor: minorUnits(String(amount), currency), currency } : { kind, ...actionFields };
-        setResult(await businessRequest<PracticeResult>("/practice", { action, templateId: template.id, policy: draft() }));
+        const action = kind === "refund" ? { kind, ...actionFields, amountMinor: minorUnits(String(amount), sampleCurrency), currency: sampleCurrency } : { kind, ...actionFields };
+        setResult(await businessRequest<PracticeResult>("/practice", { action, templateId: template.id, draftPolicy: draft() }));
       } catch (failure) { setError((failure as Error).message); }
       finally { setRunning(false); }
     }}>
-      <h2>Practice a workflow</h2><p>Preview how the policy above routes a sample action. Practice sends nothing to a connected app.</p>
-      <fieldset disabled={running} className="biz-form">
+      <h2>Rehearse a workflow</h2><p>Compare how the active policy and your edits route the same sample action. Rehearsal sends nothing to a connected app.</p>
+      <fieldset disabled={busy || running} className="biz-form">
       <div className="biz-grid">
         <label>Workflow<select value={template.id} onChange={(event) => {
           const next = BUSINESS_TEMPLATES.find((item) => item.id === event.target.value)!;
@@ -83,11 +109,20 @@ export function PolicyPractice({ policy, admin, busy, save }: { policy: Business
         <label>Action<select value={kind} onChange={(event) => setKind(event.target.value as BusinessAction["kind"])}>{template.actionKinds.map((item) => <option key={item} value={item}>{actionNames[item]}</option>)}</select></label>
       </div>
       <p>{template.description}</p>
-      <PracticeFields key={kind} kind={kind} currency={currency} />
-      {kind === "customer_reply" && template.id === "refund" && <label>Required refund action ID<input name="afterRefundId" required /></label>}
-      <div><button className="ghost-btn" disabled={busy || running}>Preview decision</button></div>
+      {kind === "refund" && <label>Sample refund currency<select value={sampleCurrency} onChange={(event) => setSampleCurrency(event.target.value as typeof sampleCurrency)}>
+        {BUSINESS_CURRENCIES.map((code) => <option key={code}>{code}</option>)}
+      </select></label>}
+      <PracticeFields key={kind} kind={kind} currency={sampleCurrency} />
+      {kind === "customer_reply" && template.id === "refund" && <>
+        <label>Refund decision ID<input name="afterRefundId" required /></label>
+        <p>A live reply requires a confirmed refund in the same case.</p>
+      </>}
+      <div><button className="ghost-btn">Compare routes</button></div>
       </fieldset>
-      {result && <div className="biz-result" role="status"><strong>{result.ok ? `Review team · ${result.reviewerTeam}` : "Action blocked"}</strong><p>{result.reason}</p></div>}
+      {result && <div className="biz-result biz-grid" role="status">
+        <PracticeOutcome title="Active policy" outcome={result.current} />
+        <PracticeOutcome title="Draft policy" outcome={result.draft} />
+      </div>}
     </form>
     {error && <p className="ops-error" role="alert">{error}</p>}
   </>;
