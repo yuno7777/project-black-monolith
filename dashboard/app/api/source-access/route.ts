@@ -22,7 +22,13 @@ async function permissions(req: Request) {
       headers: { authorization: `Bearer ${token}`, "x-monolith-tenant-id": identity.tenant_id, "content-type": "application/json" },
     });
     if (!result.ok) {
-      const error = result.status === 409 ? "Source permissions are disabled" : "Source permission request failed";
+      let error = "Source permission request failed";
+      if (result.status === 409) {
+        const { detail } = await result.json();
+        error = detail === "Source access changed. Refresh and preview again."
+          ? detail
+          : "Source permissions are disabled";
+      }
       return Response.json({ error }, { status: result.status });
     }
     return Response.json(await result.json());

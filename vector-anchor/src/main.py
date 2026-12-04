@@ -97,6 +97,7 @@ class SourceGrant(StrictRequest):
     agent: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")]
     source: SourceId
     allowed: bool = Field(strict=True)
+    expected_allowed: bool | None = Field(default=None, strict=True)
 
 
 class SourceMigration(StrictRequest):
@@ -248,7 +249,11 @@ def set_source_access(req: SourceGrant, request: Request):
     proxy = _source_admin(request)
     assert proxy.source_policy is not None
     with proxy._state_lock:
-        proxy.source_policy.set(proxy.cfg.tenant_id, req.agent, req.source, req.allowed)
+        applied = proxy.source_policy.set(
+            proxy.cfg.tenant_id, req.agent, req.source, req.allowed, expected_allowed=req.expected_allowed
+        )
+        if not applied:
+            raise HTTPException(409, detail="Source access changed. Refresh and preview again.")
         proxy.emit("source_permission_changed", "info", {"agent": req.agent, "source": req.source},
                    outcome="granted" if req.allowed else "revoked")
     return {"allowed": req.allowed}
