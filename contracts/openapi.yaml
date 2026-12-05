@@ -449,6 +449,11 @@ paths:
             application/json:
               schema:
                 type: object
+                properties:
+                  can_control_agents:
+                    type: boolean
+                  can_replay_dead_letters:
+                    type: boolean
     post:
       operationId: replayDeadLettersAcrossModules
       security:

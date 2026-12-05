@@ -20,6 +20,7 @@ type Delivery = {
 type Operations = {
   generated_at_ms: number;
   can_control_agents?: boolean;
+  can_replay_dead_letters?: boolean;
   ledger: {
     database_latency_ms: number;
     total_events: number;
@@ -128,13 +129,15 @@ export default function OperationsClient() {
               <div className="crumb">Delivery health · policy coverage · evidence retention</div>
             </div>
             <div className="topbar-right">
-              <button
-                className="ghost-btn"
-                onClick={() => void handleReplayDeadLetters()}
-                disabled={replaying || refreshing}
-              >
-                {replaying ? "Replaying…" : "Replay Dead Letters"}
-              </button>
+              {data?.can_replay_dead_letters && (
+                <button
+                  className="ghost-btn"
+                  onClick={() => void handleReplayDeadLetters()}
+                  disabled={replaying || refreshing}
+                >
+                  {replaying ? "Replaying…" : "Replay Dead Letters"}
+                </button>
+              )}
               <button className="ghost-btn" onClick={() => void load()} disabled={refreshing}>
                 {refreshing ? "Refreshing…" : "Refresh"}
               </button>

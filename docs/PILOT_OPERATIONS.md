@@ -5,6 +5,55 @@ the database and module services private. Serve the dashboard and any remote
 workload connections over HTTPS. Provision separate workload, operator, and
 GitHub credentials through the deployment's secret store.
 
+## Check the pilot before admitting workloads
+
+Record the candidate commit, archive checksum, Compose project, and tenant.
+Run the [first protected event rehearsal](GITHUB_TRIAGE_QUICKSTART.md#see-your-first-protected-event)
+in a disposable deployment. In the pilot, provision separate admin, analyst,
+and viewer accounts using the [identity guide](IDENTITY_AND_ACCESS.md#operator-configuration-and-browser-sessions).
+The base Compose file bootstraps one admin. Deploy the production operator map
+or OIDC settings through your deployment configuration.
+
+Sign in separately as each operator. Use **GitHub approvals** or the business
+**Decision inbox** to inspect the exact destination and action. An approved
+review must record the reviewer, decision outcome, and provider receipt.
+Use the viewer account to confirm read access and absence of review controls.
+Revoke a test session from **GitHub approvals** and verify its requests are
+refused. From **Operations → Agent incident controls**, pause the test agent
+and export its evidence. Confirm a separate authorized workload can still run.
+Record why you are resuming the agent, select **Resume agent**, and verify
+that the test session remains revoked.
+
+## Rotate credentials
+
+Rotate one credential at a time through the deployment secret store. Record
+the identity, scope, change time, and verification outcome. Use a synthetic
+test action or read to confirm the replacement works.
+
+- For a workload token, follow the [overlapping digest procedure](IDENTITY_AND_ACCESS.md#authenticated-agent-workloads).
+  Recreate the dashboard and workload-facing modules after adding the new
+  digest and again after removing the old digest. Confirm the new token can
+  read its assigned issue or source and that the previous token is refused.
+- For a GitHub token, replace `MONOLITH_GITHUB_TOKEN` with a token scoped to
+  the same test repository. Recreate the dashboard, check the fixture issue,
+  and revoke the previous credential in GitHub after the check.
+- For a Zendesk connector bearer token, pause the affected agent, replace the
+  matching dashboard and connector values, and restart both processes. Reuse
+  the connector's receipt ledger. Use **Check ticket** to verify the connector
+  and its allowlist before resuming. Rotate the Zendesk OAuth token in the
+  connector process using the same pause and ticket check.
+
+With Compose, run these commands from the deployed release after updating the
+protected deployment environment. Include the deployment's usual override files.
+
+```sh
+docker compose -p "$COMPOSE_PROJECT_NAME" --env-file "$DEPLOYMENT_ENV" \
+  up -d --wait --no-deps --force-recreate dashboard
+docker compose -p "$COMPOSE_PROJECT_NAME" --env-file "$DEPLOYMENT_ENV" \
+  up -d --wait --no-deps --force-recreate vector-anchor trace-audit
+./monolith doctor
+```
+
 ## Approval outcomes
 
 The dashboard stores the repository, issue, proposed content, workload scope,

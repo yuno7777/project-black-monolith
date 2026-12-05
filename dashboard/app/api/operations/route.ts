@@ -21,6 +21,7 @@ export async function GET(req: Request) {
     return Response.json({
       generated_at_ms: Date.now(),
       can_control_agents: identity.role === "admin" && identity.actor !== "auth-disabled",
+      can_replay_dead_letters: identity.role === "admin",
       ledger,
       runtimes,
       alerting: alertConfigStatus(),
