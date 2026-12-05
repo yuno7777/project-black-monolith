@@ -38,6 +38,34 @@ and [Zendesk pilot guide](ZENDESK_SUPPORT_PILOT.md) describe the remaining
 live-provider checks. The packaging and recovery evidence above applies to
 the stated commit.
 
+### Local benchmark results
+
+Run the benchmark from the same Linux checkout with the native stack and a
+disposable PostgreSQL 17 database running on loopback.
+
+```sh
+MONOLITH_DASHBOARD_BASE=http://127.0.0.1:3000 bash scripts/run_benchmarks.sh
+```
+
+Use the dashboard port selected at startup. The run returned HTTP 201 with
+five scorecards, and an authenticated read confirmed all five at `4dcbb14`.
+The checked-in synthetic detector corpora returned these counts and timings.
+
+| Detector | Detected positives | False positives | Per-operation p95 |
+| --- | ---: | ---: | ---: |
+| MCP-Shield description sanitizer | 5/7 | 0/7 | 3.363 µs |
+| MCP-Shield schema fingerprint | 4/4 | 0/4 | |
+| TraceAudit PII scanner | 6/6 | 0/9 | |
+| TraceAudit reasoning divergence | 4/4 | 0/36 | 161.6 µs |
+| VectorAnchor frequency anomaly | 3/4 | 0/60 | 538.7 µs |
+
+A separate VectorAnchor HTTP comparison used 35 labelled questions from
+public workflow documentation. Hash returned a relevant top-three result
+for 28/35 questions at 34.406 ms p95. CPU MiniLM returned 31/35 at 242.971 ms
+p95. Both returned zero restricted documents or IDs across 41 scoped
+requests each. The configured rollout gates are 90% top-three relevance and
+150 ms p95. Hash remains the deployment default.
+
 | Gate | Local result |
 | --- | --- |
 | Clean Linux onboarding at `c5bb2e7` | `init` created a gitignored mode-600 `.env` and preserved it on retry. `doctor` passed all five checks. The offline gateway demo passed six assertions and recorded four events across MCP-Shield, VectorAnchor, and TraceAudit. |
@@ -153,7 +181,7 @@ restored Chroma database was readable by the service's UID 10001. Backup
 refused an attached running container, and restore refused a corrupted archive
 and existing destination volumes. Hosted CI now includes the round-trip on
 volumes populated by the Compose integration run. The complete Compose stack
-still awaits that run on a host with sufficient storage.
+passed this round-trip in the combined candidate's hosted CI.
 
 ## Live acceptance runner rehearsal
 
