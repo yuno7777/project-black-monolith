@@ -160,9 +160,9 @@ def run_workflow(api, agent, token, operator, ledger, provider, logs, *, analyst
         "MONOLITH_OPERATOR_TOKEN": operator["Authorization"].removeprefix("Bearer "),
     }
 
-    def run_cli(phase, *options):
+    def run_cli(phase, *options, state_file=state_path):
         args = [phase, "--sandbox-subdomain", "pilot-sandbox", "--ticket", str(TICKET),
-                "--state", str(state_path), *options]
+                "--state", str(state_file), *options]
         with (patch.dict("os.environ", settings), patch.object(verify_zendesk_pilot, "Zendesk", return_value=ledger.zendesk),
               redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors):
             result = verify_zendesk_pilot.main(args)
@@ -306,3 +306,26 @@ def run_workflow(api, agent, token, operator, ledger, provider, logs, *, analyst
             and confirm_status["reference"] == "zendesk-ticket-42-status-audit-53"
             and provider.status == "pending" and len(provider.writes) == 3
             and "comment" not in provider.writes[-1], "Reconciliation did not confirm exactly one status change.")
+
+    provider.fail = ""
+    status_state_path = logs / "zendesk-status-state.json"
+    status_report_path = logs / "zendesk-status-evidence.json"
+    status, error = run_cli("prepare", "--status-changes", "pending", "open", "hold", state_file=status_state_path)
+    require(status == 0, error)
+    status_state = json.loads(status_state_path.read_text(encoding="utf-8"))
+    require(len(provider.writes) == 3, "Preparing acceptance decisions wrote to Zendesk.")
+    for scenario, saved in status_state["decisions"].items():
+        if scenario.endswith("denied"):
+            require(decide(saved, "deny")["status"] == "denied", f"The {scenario} acceptance draft was not denied.")
+        else:
+            require(decide(saved, "approve")["status"] == "succeeded", f"The {scenario} acceptance action failed.")
+        decide(saved, "approve", expected=409)
+    status, error = run_cli("check", "--evidence", str(status_report_path), state_file=status_state_path)
+    require(status == 0, error)
+    status_report = json.loads(status_report_path.read_text(encoding="utf-8"))
+    require(status_report["checks"] == ["exact_approved_reply_once", "denied_reply_absent",
+                                       "exact_approved_status_once", "denied_status_absent"]
+            and status_report["decisions"]["status-approved"]["reference"] == "zendesk-ticket-42-status-audit-55"
+            and status_report["decisions"]["status-denied"]["reference"] is None
+            and provider.status == "open" and len(provider.writes) == 5,
+            "Acceptance did not prove one approved reply and status change and zero denied writes.")

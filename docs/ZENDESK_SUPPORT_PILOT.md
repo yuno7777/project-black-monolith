@@ -152,7 +152,29 @@ python3 scripts/verify_zendesk_pilot.py check \
 The check reads both systems and only saves evidence after it finds one exact
 approved reply and zero denied replies. Use new state and evidence paths for
 each run. The evidence contains decision IDs, digests, outcomes and the
-provider reference. Preserve the connector ledger with your backups.
+provider reference.
+
+To verify ticket status changes in the same run, use a dedicated synthetic
+ticket on both the agent and connector allowlists. Enable **Change Zendesk
+ticket status** for the agent and give the verifier read access to the ticket
+and its audits. Keep other users and automations from changing its status
+during the run. Supply the ticket's starting status, the destination to
+approve, and a different destination to deny. This example starts from `open`.
+
+```sh
+python3 scripts/verify_zendesk_pilot.py prepare \
+  --sandbox-subdomain your-sandbox --ticket 42 --state ./zendesk-pilot-state/status-run.json \
+  --status-changes open pending hold
+```
+
+Approve **approved** and **status-approved** and deny **denied** and
+**status-denied** using the printed decision IDs. Run the same `check` command
+with the new state path and a fresh evidence path. The check uses the saved
+statuses, confirms the exact approved transition against the dashboard receipt,
+and requires it to be the only new status audit on the ticket. It also checks
+the final ticket status and includes both exact status actions in the evidence.
+
+Preserve the connector ledger with your backups.
 After restoring a backup, compare its decisions with provider records before
 re-enabling the connector. [Recovery procedure](BUSINESS_CONTROL_CENTER.md#recover-after-a-database-restore)
 
