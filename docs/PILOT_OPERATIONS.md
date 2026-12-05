@@ -82,6 +82,33 @@ Reconcile the affected issues against GitHub before asking reviewers to approve
 new proposals. Backups may contain drafts and operational evidence. Restrict
 access to the same operators who can read that data in the dashboard.
 
+## Build versioned archives
+
+Use **Reproducible source release** to build the source archive and Linux,
+macOS, and Windows bundles with one version. A published tag such as
+`v0.4.0-rc.5` starts packaging with version `0.4.0-rc.5`. For manual
+packaging, GitHub requires the workflow with `workflow_dispatch` on the
+default branch. Use a release-candidate ref that contains the versioned
+workflow, such as `release/pilot-0.4.0-rc.5`.
+
+```sh
+release_ref=release/pilot-0.4.0-rc.5
+gh workflow run package.yml --ref "$release_ref" -f version=0.4.0-rc.5
+gh run list --workflow package.yml --branch "$release_ref" --event workflow_dispatch --limit 5
+run_id=REPLACE_WITH_DISPATCH_RUN_ID
+gh run watch "$run_id" --exit-status
+gh run view "$run_id" --json headSha,conclusion
+gh run download "$run_id" --dir ./pilot-artifacts
+for artifact in ./pilot-artifacts/black-monolith-*; do
+  (cd "$artifact" && sha256sum -c *.sha256)
+done
+```
+
+Replace the example run ID with the dispatched run and verify its commit
+before using the artifacts. The version accepts three numeric parts and an
+optional lowercase suffix containing letters, digits, and dots.
+Pull request builds use the development version `0.3.0-rc.1`.
+
 ## Upgrade and rollback
 
 1. Verify the new archive checksum. Take a maintenance backup and retain the

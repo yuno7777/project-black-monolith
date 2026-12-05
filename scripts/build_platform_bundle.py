@@ -10,6 +10,8 @@ import tomllib
 import zipfile
 from pathlib import Path
 
+from release_version import DEFAULT_VERSION, validate_version
+
 ROOT = Path(__file__).resolve().parents[1]
 EPOCH = (2020, 1, 1, 0, 0, 0)
 
@@ -126,13 +128,12 @@ def main():
         required=True,
         choices=("windows-x86_64", "linux-x86_64", "macos-x86_64", "macos-arm64"),
     )
-    parser.add_argument("--version", default="0.3.0-rc.1")
+    parser.add_argument("--version", default=DEFAULT_VERSION)
     parser.add_argument("--revision", default="HEAD")
     parser.add_argument("--binary", type=Path)
     parser.add_argument("--output", type=Path, default=ROOT / "dist")
     args = parser.parse_args()
-    if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[a-z0-9.]+)?", args.version):
-        raise ValueError("Invalid semantic version")
+    validate_version(args.version)
     commit = git("rev-parse", "--verify", args.revision + "^{commit}").decode().strip()
     suffix = ".exe" if args.platform.startswith("windows") else ""
     binary = args.binary or ROOT / "mcp-shield/target/release" / ("mcp-shield" + suffix)
