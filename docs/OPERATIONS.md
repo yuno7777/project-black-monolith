@@ -194,3 +194,29 @@ the active tenant's RLS context.
    trail before coordinating outside the dashboard.
 5. Re-run the deterministic evaluation profile after any detector or policy
    change; use the real profile only when its external backends are available.
+## Pause an agent during an incident
+
+Sign in as an admin and open **Operations → Agent incident controls**.
+Inspect the exact agent ID before pausing. The panel shows recent events,
+GitHub and business action metadata, current VectorAnchor source grants,
+and active session revocations for the signed-in tenant. Use **Export incident
+evidence** to save the displayed categories and pause history as JSON.
+The export contains ledger and action IDs and scope identifiers. It omits
+document text, proposal text, and connector credentials.
+
+Enter a reason and choose **Pause agent and revoke sessions**. The dashboard
+records the actor and time, revokes configured workload sessions for that agent,
+and includes recent sessions seen in the ledger or pending approvals. The
+authenticated request check uses the live pause on every session, including
+new sessions. A provider write already admitted under the session lock can
+finish before the pause commits. Later approvals cannot contact the provider.
+MCP-Shield checks the configured agent and session before accepting tool
+calls and refreshes that decision on its polling interval. It blocks tool
+calls in enforce mode if the scoped decision is unavailable. Deployments
+without a complete MCP identity still use the session snapshot. This control
+uses the existing revocation API, so the event envelope is unchanged.
+
+Choose **Resume agent** after reviewing the incident and rotating affected
+credentials. Resume allows new authorized sessions. Existing revoked sessions
+require explicit restoration through their session incident. Source grants
+and provider outcomes remain visible for review.

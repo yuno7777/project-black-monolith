@@ -1,0 +1,54 @@
+.workflow-policies {
+  display: grid;
+  gap: 0.8rem;
+}
+
+.workflow-policy {
+  padding: 1rem;
+  display: grid;
+  gap: 0.7rem;
+}
+
+.workflow-policy form, .workflow-policy label, .workflow-policy-preview {
+  display: grid;
+  gap: 0.45rem;
+}
+
+.workflow-policy fieldset {
+  border: 1px solid var(--line);
+  padding: 0.65rem;
+  border-radius: 0.4rem;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.workflow-policy .workflow-policy-row {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+}
+
+.workflow-policy :is(input:not([type="checkbox"]), textarea, select) {
+  padding: 0.45rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 0.4rem;
+  background: var(--card-2);
+  color: var(--ink);
+  font: inherit;
+}
+
+.workflow-policy fieldset label:has(input[type="checkbox"]) {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.workflow-policy button { justify-self: start; }
+.workflow-policy-preview { overflow-x: auto; }
+.workflow-policy-preview table { width: 100%; border-collapse: collapse; }
+.workflow-policy-preview :is(th, td) {
+  text-align: left;
+  padding: 0.45rem;
+  border-bottom: 1px solid var(--line);
+}

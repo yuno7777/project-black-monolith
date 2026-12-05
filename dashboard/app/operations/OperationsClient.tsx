@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import AgentIncidentControls from "./AgentIncidentControls";
 import { MODULE_LABELS } from "@/lib/types";
 import { Rail } from "../components/Sidebar";
 import ThemeToggle from "../components/ThemeToggle";
@@ -18,6 +19,8 @@ type Delivery = {
 
 type Operations = {
   generated_at_ms: number;
+  can_control_agents?: boolean;
+  can_replay_dead_letters?: boolean;
   ledger: {
     database_latency_ms: number;
     total_events: number;
@@ -126,13 +129,15 @@ export default function OperationsClient() {
               <div className="crumb">Delivery health · policy coverage · evidence retention</div>
             </div>
             <div className="topbar-right">
-              <button
-                className="ghost-btn"
-                onClick={() => void handleReplayDeadLetters()}
-                disabled={replaying || refreshing}
-              >
-                {replaying ? "Replaying…" : "Replay Dead Letters"}
-              </button>
+              {data?.can_replay_dead_letters && (
+                <button
+                  className="ghost-btn"
+                  onClick={() => void handleReplayDeadLetters()}
+                  disabled={replaying || refreshing}
+                >
+                  {replaying ? "Replaying…" : "Replay Dead Letters"}
+                </button>
+              )}
               <button className="ghost-btn" onClick={() => void load()} disabled={refreshing}>
                 {refreshing ? "Refreshing…" : "Refresh"}
               </button>
@@ -162,6 +167,7 @@ export default function OperationsClient() {
               <div className="card ops-kpi"><IconAlert /><span>All dead letters</span><strong className="num">{data ? deadLetters : "—"}</strong></div>
             </div>
 
+            {data?.can_control_agents && <AgentIncidentControls />}
             <section className="card ops-table-card">
               <div className="card-head">
                 <div><span className="card-title">Defense layer health</span><div className="card-meta">collector + runtime evidence</div></div>

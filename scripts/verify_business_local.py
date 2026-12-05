@@ -131,7 +131,20 @@ def check_workflow(env, psql, api, tenant, agent, tokens, workload, writes):
     for amount, team in [(10000, "support"), (10001, "finance")]:
         result = request(api + "/practice", manager, payload={"action": {**refund, "amountMinor": amount}})
         require(result["ok"] and result["reviewerTeam"] == team, "Practice routed the threshold incorrectly.")
-    require(snapshot()["decisions"] == before["decisions"] and not writes, "Practice created a decision or a write.")
+    rehearsal = {"templateId": "refund", "action": refund, "draftPolicy": {**policy, "refundThresholdMinor": 12500}}
+    compare = request(api + "/practice", tokens["read-only"], payload=rehearsal)
+    require(compare["current"]["reviewerTeam"] == "finance" and compare["current"]["configuredReviewers"] == 1
+            and compare["draft"]["reviewerTeam"] == "support" and compare["draft"]["configuredReviewers"] == 1,
+            "Rehearsal did not compare the threshold with tenant-specific reviewer counts.")
+    uncovered = request(api + "/practice", manager, payload={**rehearsal, "draftPolicy": {**policy, "financeTeam": "missing"}})
+    require(uncovered["draft"]["configuredReviewers"] == 0, "Rehearsal hid a team without reviewers.")
+    blocked = request(api + "/practice", manager, payload={**rehearsal, "draftPolicy": {**policy, "currency": "EUR"}})
+    require(blocked["current"]["ok"] and not blocked["draft"]["ok"], "Rehearsal missed an incompatible draft currency.")
+    request(api + "/practice", workload, payload=rehearsal, expected=422)
+    request(api + "/policies", tokens["read-only"], payload={"policy": rehearsal["draftPolicy"]}, expected=403)
+    after = snapshot()
+    require(all(after[key] == before[key] for key in ("decisions", "policy", "activity")) and not writes,
+            "Rehearsal changed policy, decisions, activity, or provider writes.")
 
     key = str(uuid4())
     first = proposal(refund, request_id=key)
@@ -162,9 +175,15 @@ def check_workflow(env, psql, api, tenant, agent, tokens, workload, writes):
 
     reply = {"kind": "customer_reply", "afterRefundId": first["id"], "recipient": "customer-12",
              "body": "We confirmed your refund."}
+    override = {**policy, "actionTeams": {"customer_reply": "finance"}}
+    request(api + "/policies", manager, payload={"policy": override})
     followup = proposal(reply)
-    review(followup, support)
-    require([item["action"] for item in writes] == [refund, reply], "Support reply failed after confirmed refund.")
+    require(followup["reviewer_team"] == "finance", "Saved action team did not route the live proposal.")
+    review(followup, support, expected=403)
+    require(len(writes) == 1, "Reviewer from the previous team dispatched the action.")
+    review(followup, finance)
+    require([item["action"] for item in writes] == [refund, reply], "Reply failed after confirmed refund.")
+    request(api + "/policies", manager, payload={"policy": policy})
 
     ambiguous = {**refund, "orderId": "order-uncertain"}
     interrupted = proposal(ambiguous, case="case-02")

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import OperatorBadge from "../components/OperatorBadge";
 import { Rail } from "../components/Sidebar";
 import ThemeToggle from "../components/ThemeToggle";
+import "./triage.css";
 
 type Action = {
   id: string;
@@ -21,7 +22,16 @@ type Action = {
   github_status: number | null;
   github_comment_id: string | null;
   session_revoked_at: string | null;
+  can_reconcile: boolean;
+  reconciliation_outcome: "applied" | "not_applied" | null;
+  reconciliation_note: string | null;
+  reconciled_by: string | null;
+  reconciled_at: string | null;
+  blocked_by_workflow_policy?: boolean;
 };
+
+type Decision = { decision: "approve" | "deny" | "revoke_session" } |
+  { decision: "reconcile"; outcome: "applied" | "not_applied"; note: string };
 
 const labels = { reply: "Reply", add_label: "Add label", remove_label: "Remove label" };
 
@@ -68,23 +78,26 @@ export default function TriagePage() {
     }
   }
 
-  async function review(action: Action, decision: "approve" | "deny" | "revoke_session") {
+  async function review(action: Action, decision: Decision) {
     setBusy(true);
     setError("");
     try {
       const response = await fetch(`/api/github/triage/${action.id}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ decision, digest: action.digest }),
+        body: JSON.stringify({ ...decision, digest: action.digest }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Could not record this decision.");
       setActions((current) => current.map((item) => {
-        if (decision === "revoke_session") {
+        if (decision.decision === "revoke_session") {
           return item.agent_id === action.agent_id && item.session_id === action.session_id
             ? { ...item, session_revoked_at: data.session.revoked_at } : item;
         }
-        return item.id === action.id ? { ...item, ...data.action } : item;
+        return item.id === action.id ? {
+          ...item, ...data.action,
+          can_reconcile: !data.action.reconciliation_outcome && data.action.status === "uncertain",
+        } : item;
       }));
     } catch (failure) {
       setError((failure as Error).message);
@@ -113,25 +126,55 @@ export default function TriagePage() {
               <article className="card ops-table-card" key={action.id}>
                 <div className="card-head">
                   <h2 className="card-title">{labels[action.kind]} · {action.repository} #{action.issue}</h2>
-                  <span className="ops-state">{action.status}</span>
+                  <span className="ops-state">{action.reconciliation_outcome ? "reconciled" : action.status}</span>
                 </div>
                 <div style={{ padding: "16px" }}>
                   <p className="card-meta">Action ID <code>{action.id}</code></p>
                   <p className="card-meta">Agent {action.agent_id} · Session {action.session_id}</p>
+                  <a href={`https://github.com/${action.repository.split("/").map(encodeURIComponent).join("/")}/issues/${action.issue}`}
+                    target="_blank" rel="noreferrer">Open GitHub issue</a>
                   <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", marginBlock: "12px" }}>{action.value}</pre>
                   {action.reviewer ? <p className="card-meta">Reviewed by {action.reviewer} · {action.reviewed_at}</p> : null}
                   {action.github_status ? <p className="card-meta">GitHub HTTP {action.github_status}{action.github_comment_id ? ` · Comment ${action.github_comment_id}` : ""}</p> : null}
                   {action.status === "pending" ? <p className="card-meta">Expires {action.expires_at}</p> : null}
+                  {action.blocked_by_workflow_policy && <p className="card-meta">The workflow policy blocked dispatch.</p>}
                   {action.session_revoked_at ? <p className="card-meta">Session revoked {action.session_revoked_at}</p> : null}
+                  {action.reconciliation_outcome ? <dl className="card-meta">
+                    <dt>{action.reconciliation_outcome === "applied" ? "Reviewer verified the change was applied" : "Reviewer verified the change was not applied"}</dt>
+                    <dd>{action.reconciled_by} · {action.reconciled_at}</dd>
+                    <dd>{action.reconciliation_note}</dd>
+                  </dl> : null}
+                  {canReview && action.can_reconcile && !action.reconciliation_outcome ? (
+                    <details>
+                      <summary>Record GitHub verification</summary>
+                      <form className="triage-reconcile" onSubmit={(event) => {
+                        event.preventDefault();
+                        const form = new FormData(event.currentTarget);
+                        const outcome = form.get("outcome");
+                        if (outcome === "applied" || outcome === "not_applied") {
+                          void review(action, { decision: "reconcile", outcome, note: String(form.get("note")) });
+                        }
+                      }}>
+                        <label>Observed outcome<select name="outcome" required defaultValue="">
+                          <option value="" disabled>Choose outcome</option>
+                          <option value="applied">Verified that the change was applied</option>
+                          <option value="not_applied">Verified that the change was not applied</option>
+                        </select></label>
+                        <label>Verification note<textarea name="note" maxLength={500} required
+                          placeholder="Include the comment or timeline reference you checked." /></label>
+                        <button className="ghost-btn" disabled={busy}>Save verification</button>
+                      </form>
+                    </details>
+                  ) : null}
                   {canReview ? (
                     <div className="topbar-right" style={{ justifyContent: "flex-start", marginTop: "12px" }}>
                       {action.status === "pending" && !action.session_revoked_at ? (
                         <>
-                          <button className="ghost-btn" disabled={busy} onClick={() => void review(action, "approve")}>Approve and send</button>
-                          <button className="ghost-btn" disabled={busy} onClick={() => void review(action, "deny")}>Deny</button>
+                          <button className="ghost-btn" disabled={busy} onClick={() => void review(action, { decision: "approve" })}>Approve and send</button>
+                          <button className="ghost-btn" disabled={busy} onClick={() => void review(action, { decision: "deny" })}>Deny</button>
                         </>
                       ) : null}
-                      {!action.session_revoked_at ? <button className="ghost-btn" disabled={busy} onClick={() => void review(action, "revoke_session")}>Revoke session</button> : null}
+                      {!action.session_revoked_at ? <button className="ghost-btn" disabled={busy} onClick={() => void review(action, { decision: "revoke_session" })}>Revoke session</button> : null}
                     </div>
                   ) : null}
                 </div>

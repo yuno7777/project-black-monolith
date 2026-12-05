@@ -484,14 +484,24 @@ export async function isSessionRevoked(tenantId: string, agentId: string, sessio
 
 export async function sessionRevokedIn(db: PoolClient, tenantId: string, agentId: string, sessionId: string) {
   const result = await db.query(
-    `select 1 from monolith.revoked_sessions
-      where tenant_id = $1 and agent_id = $2 and session_id = $3 and restored_at is null`,
+    `select 1 from monolith.agent_incident_pauses
+      where tenant_id = $1 and agent_id = $2 and resumed_at is null
+      union all
+      select 1 from monolith.revoked_sessions
+      where tenant_id = $1 and agent_id = $2 and session_id = $3 and restored_at is null limit 1`,
     [tenantId, agentId, sessionId],
   );
   return result.rows.length > 0;
 }
 
+export async function lockAgent(db: PoolClient, tenantId: string, agentId: string, exclusive = false) {
+  const key = JSON.stringify(["agent-incident", tenantId, agentId]);
+  if (exclusive) await db.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [key]);
+  else await db.query("select pg_advisory_xact_lock_shared(hashtextextended($1, 0))", [key]);
+}
+
 export async function lockSession(db: PoolClient, tenantId: string, agentId: string, sessionId: string) {
+  await lockAgent(db, tenantId, agentId);
   const key = JSON.stringify([tenantId, agentId, sessionId]);
   await db.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [key]);
 }
@@ -617,6 +627,11 @@ export async function restoreSession(
 
   return withTenantDb(cleanTenant, async (db) => {
     await lockSession(db, cleanTenant, cleanAgent, cleanSession);
+    const paused = await db.query(
+      "select 1 from monolith.agent_incident_pauses where tenant_id=$1 and agent_id=$2 and resumed_at is null",
+      [cleanTenant, cleanAgent],
+    );
+    if (paused.rowCount) return false;
     const result = await db.query(
       `update monolith.revoked_sessions
           set restored_at = now()

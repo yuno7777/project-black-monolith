@@ -109,11 +109,24 @@ fn revoked_session_store() -> &'static RwLock<HashSet<String>> {
     REVOKED_SESSIONS.get_or_init(|| RwLock::new(HashSet::new()))
 }
 
+fn scoped_session_revocation() -> &'static RwLock<Option<(String, bool)>> {
+    static SCOPED: OnceLock<RwLock<Option<(String, bool)>>> = OnceLock::new();
+    SCOPED.get_or_init(|| RwLock::new(None))
+}
+
 /// Whether `session_id` is currently revoked; an empty id is never revoked.
 pub(crate) fn is_session_revoked(session_id: &str) -> bool {
     let session_id = session_id.trim();
     if session_id.is_empty() || session_id.len() > 128 {
         return false;
+    }
+    if let Some((scoped_session, revoked)) = &*scoped_session_revocation()
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+    {
+        if scoped_session == session_id {
+            return *revoked;
+        }
     }
     revoked_session_store()
         .read()
@@ -847,9 +860,9 @@ fn poll_interval_ms() -> Option<u64> {
 /// events of its own: the dashboard's breaker trips from other layers'
 /// detections, and an idle proxy would otherwise never see it. Each poll
 /// adopts the whole snapshot, so a restore (empty set) also propagates.
-pub fn spawn_revocation_poller() -> Option<tokio::task::JoinHandle<()>> {
+pub async fn spawn_revocation_poller() -> Option<tokio::task::JoinHandle<()>> {
     let outbox = outbox()?;
-    let url = revocation_poll_url(&outbox.target)?;
+    let mut url = revocation_poll_url(&outbox.target)?;
     let interval_ms = poll_interval_ms()?;
     let tenant = std::env::var("MONOLITH_TENANT_ID").unwrap_or_else(|_| "default".to_string());
     let tenant = tenant.trim().to_string();
@@ -873,34 +886,80 @@ pub fn spawn_revocation_poller() -> Option<tokio::task::JoinHandle<()>> {
             return None;
         }
     };
+    let identity = crate::events::identity();
+    let scope = identity
+        .agent_id
+        .as_deref()
+        .zip(identity.session_id.as_deref());
+    if let Some((agent, session)) = scope {
+        url.query_pairs_mut()
+            .append_pair("agent_id", agent)
+            .append_pair("session_id", session);
+    }
+    let scoped_session = scope.map(|(_, session)| session);
+    let request = move || {
+        client
+            .get(url.clone())
+            .bearer_auth(&token)
+            .header("x-monolith-tenant-id", &tenant)
+            .header("x-monolith-module", crate::events::MODULE)
+    };
+    // Establish the scoped decision before accepting any tool calls.
+    if scope.is_some() {
+        refresh_revocation_snapshot(request(), scoped_session).await;
+    }
     Some(tokio::spawn(async move {
+        if scope.is_some() {
+            tokio::time::sleep(Duration::from_millis(interval_ms)).await;
+        }
         loop {
-            match client
-                .get(url.clone())
-                .bearer_auth(&token)
-                .header("x-monolith-tenant-id", &tenant)
-                .header("x-monolith-module", crate::events::MODULE)
-                .send()
-                .await
-            {
-                Ok(response) if response.status().is_success() => {
-                    let body = read_bounded_response(response).await;
-                    if let Some(count) = observe_revoked_sessions(&body) {
-                        tracing::debug!(
-                            revoked_sessions = count,
-                            "refreshed revoked-session snapshot"
-                        );
-                    }
-                }
-                Ok(response) => tracing::debug!(
-                    status = response.status().as_u16(),
-                    "revocation snapshot poll rejected"
-                ),
-                Err(error) => tracing::debug!(%error, "revocation snapshot poll failed"),
-            }
+            refresh_revocation_snapshot(request(), scoped_session).await;
             tokio::time::sleep(Duration::from_millis(interval_ms)).await;
         }
     }))
+}
+
+fn parse_scoped_revocation(body: &str) -> Option<bool> {
+    serde_json::from_str::<Value>(body)
+        .ok()?
+        .get("revoked")?
+        .as_bool()
+}
+
+async fn refresh_revocation_snapshot(
+    request: reqwest::RequestBuilder,
+    scoped_session: Option<&str>,
+) {
+    let body = match request.send().await {
+        Ok(response) if response.status().is_success() => {
+            Some(read_bounded_response(response).await)
+        }
+        Ok(response) => {
+            tracing::debug!(
+                status = response.status().as_u16(),
+                "revocation snapshot poll rejected"
+            );
+            None
+        }
+        Err(error) => {
+            tracing::debug!(%error, "revocation snapshot poll failed");
+            None
+        }
+    };
+    if let Some(session) = scoped_session {
+        let revoked = body
+            .as_deref()
+            .and_then(parse_scoped_revocation)
+            .unwrap_or(true);
+        *scoped_session_revocation()
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = Some((session.to_owned(), revoked));
+    } else if let Some(count) = body.as_deref().and_then(observe_revoked_sessions) {
+        tracing::debug!(
+            revoked_sessions = count,
+            "refreshed revoked-session snapshot"
+        );
+    }
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -1361,6 +1420,14 @@ mod tests {
         assert_eq!(poll_interval_ms(), Some(15_000));
         std::env::remove_var("MONOLITH_SESSION_POLL_MS");
         assert_eq!(poll_interval_ms(), Some(15_000), "default is 15s");
+    }
+
+    #[test]
+    fn scoped_revocation_requires_a_boolean_decision() {
+        assert_eq!(parse_scoped_revocation(r#"{"revoked":true}"#), Some(true));
+        assert_eq!(parse_scoped_revocation(r#"{"revoked":false}"#), Some(false));
+        assert_eq!(parse_scoped_revocation(r#"{"revoked":"false"}"#), None);
+        assert_eq!(parse_scoped_revocation(r#"{"revoked_sessions":[]}"#), None);
     }
 
     #[test]

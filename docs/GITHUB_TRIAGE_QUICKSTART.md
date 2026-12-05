@@ -1,10 +1,40 @@
 # GitHub issue triage quickstart
 
+## See your first protected event
+
+Verify the archive with `sha256sum -c` and its matching `.zip.sha256` file
+before extracting it. Run this rehearsal with a fresh local development stack
+before configuring provider credentials or workload grants. The Linux bundle
+includes MCP-Shield. For the source archive, build the host binary. Install
+the gateway demo's Python dependencies using the project lockfile.
+
+```sh
+cargo build --locked --release --manifest-path mcp-shield/Cargo.toml
+python3 -m venv .venv
+.venv/bin/python -m pip install --require-hashes -r trace-audit/requirements.lock
+```
+
+From the extracted release, start the Compose stack and run the sample agent.
+The sample uses a local model fixture and prints its session ID.
+
+```sh
+./monolith init
+docker compose up -d --build --wait
+./monolith doctor
+.venv/bin/python scripts/run_gateway_demo.py
+```
+
+Sign in to the local dashboard with the generated operator credential and
+look up the printed session ID in **Investigate**. Confirm the reason for the
+redaction and open the session timeline to see the MCP-Shield, TraceAudit,
+and VectorAnchor events. Follow the [launcher guide](../README.md#put-your-own-agent-behind-it)
+to wrap your own agent with the same gateway.
+
+## Set up a test repository
+
 Use a dedicated test repository with issues enabled. Create a test issue and a
 label for the pilot. Give the dashboard a repository-scoped GitHub credential
 with Issues write access. Give the agent only its Monolith workload token.
-
-## Start the pilot
 
 1. Verify the release archive with its `.zip.sha256` file, then extract it.
 2. Run `./monolith init` in the extracted directory. Follow the [identity guide](IDENTITY_AND_ACCESS.md#authenticated-agent-workloads)
@@ -76,3 +106,23 @@ Each optional evidence file is created after its check passes. It records the
 test target, verified checks, action IDs and digests, and audit outcomes. It
 omits credentials, request headers, and the comment text. Use a new filename
 for each successful check and keep both files with the pilot verification report.
+
+## Set an issue-management policy
+
+In **Connect your agent → Workflow templates → GitHub issue management**,
+load the agent ID from its workload grant. The initial draft enables issue
+reads. Select which exact changes the agent can propose, then enter the
+operator IDs allowed to approve them. Each named approver also needs the
+dashboard analyst or admin role.
+
+Enter a reviewer ID and select **Preview policy** to compare issue reading,
+reply and label proposals, and that reviewer's approval decisions for the
+same agent. Preview runs without contacting GitHub. Publish the draft when
+the displayed differences are correct. A newer revision requires a fresh
+preview. Approvals still apply to one exact proposal. The dashboard checks
+the published policy again before provider dispatch.
+
+An agent without a published revision uses the deployment's existing issue
+permissions. A published policy applies only to that agent in the configured
+repository. A lost credential, revoked session, or denied approval still
+blocks the request even when the template permits its action.

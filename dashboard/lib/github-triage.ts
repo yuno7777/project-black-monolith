@@ -25,9 +25,9 @@ export function githubConfig(): { tenant: string; repository: string; token: str
   return { tenant, repository, token };
 }
 
-export function githubWorkload(req: Request, tenant: string): Workload {
-  const token = req.headers.get("x-monolith-workload-token") ?? "";
-  if (!TOKEN.test(token)) throw new TriageError(401, "invalid workload credential");
+type WorkloadGrant = { token_sha256: string; agent_id: string; session_id: string };
+
+function workloadGrants(): WorkloadGrant[] {
   let grants: unknown;
   try {
     grants = JSON.parse(process.env.MONOLITH_WORKLOAD_GRANTS_JSON ?? "");
@@ -37,9 +37,7 @@ export function githubWorkload(req: Request, tenant: string): Workload {
   if (!Array.isArray(grants) || grants.length < 1 || grants.length > 256) {
     throw new TriageError(503, "workload authorization is unavailable");
   }
-  const provided = createHash("sha256").update(token).digest();
   const known = new Set<string>();
-  let identity: Workload | undefined;
   for (const grant of grants) {
     if (!grant || typeof grant !== "object" || Object.keys(grant).length !== 3 ||
         typeof grant.token_sha256 !== "string" || !DIGEST.test(grant.token_sha256) ||
@@ -48,6 +46,21 @@ export function githubWorkload(req: Request, tenant: string): Workload {
       throw new TriageError(503, "workload authorization is unavailable");
     }
     known.add(grant.token_sha256);
+  }
+  return grants;
+}
+
+export function configuredWorkloadSessions(tenant: string, agent: string): string[] {
+  if (tenant !== (process.env.MONOLITH_TENANT_ID || "default") || !process.env.MONOLITH_WORKLOAD_GRANTS_JSON) return [];
+  return [...new Set(workloadGrants().filter((grant) => grant.agent_id === agent).map((grant) => grant.session_id))];
+}
+
+export function githubWorkload(req: Request, tenant: string): Workload {
+  const token = req.headers.get("x-monolith-workload-token") ?? "";
+  if (!TOKEN.test(token)) throw new TriageError(401, "invalid workload credential");
+  const provided = createHash("sha256").update(token).digest();
+  let identity: Workload | undefined;
+  for (const grant of workloadGrants()) {
     if (timingSafeEqual(provided, Buffer.from(grant.token_sha256, "hex"))) {
       identity = { tenant, agent: grant.agent_id, session: grant.session_id };
     }

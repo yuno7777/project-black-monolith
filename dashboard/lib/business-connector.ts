@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import { isBearerToken } from "@/lib/credentials";
 import { TriageError } from "@/lib/github-triage";
 import { readJsonBody } from "@/lib/request-body";
-import type { BusinessAction } from "@/lib/business-policy";
+import { zendeskActionTarget, zendeskTarget, type BusinessAction } from "@/lib/business-policy";
 
 function configuredList(name: string): unknown[] {
   const raw = process.env[name];
@@ -18,20 +19,32 @@ function identity(value: unknown): value is string {
     value.length <= 128 && !/[\u0000-\u001f\u007f]/.test(value);
 }
 
-export function reviewerTeams(tenant: string, actor: string): string[] {
-  let match: string[] | undefined;
+function tenantReviewerTeams(tenant: string, actor?: string) {
+  const reviewers = new Map<string, string[]>();
   for (const item of configuredList("MONOLITH_BUSINESS_REVIEWERS_JSON")) {
     if (!item || typeof item !== "object" || !("tenant" in item) || !identity(item.tenant) ||
         !("actor" in item) || !identity(item.actor) || !("teams" in item) ||
         !Array.isArray(item.teams) || item.teams.length > 64 || !item.teams.every(identity)) {
       throw new TriageError(503, "business reviewer configuration is invalid");
     }
-    if (item.tenant === tenant && item.actor === actor) {
-      if (match) throw new TriageError(503, "business reviewer configuration is ambiguous");
-      match = item.teams;
+    if (item.tenant === tenant && (actor === undefined || item.actor === actor)) {
+      if (reviewers.has(item.actor)) throw new TriageError(503, "business reviewer configuration is ambiguous");
+      reviewers.set(item.actor, item.teams);
     }
   }
-  return match ?? [];
+  return reviewers;
+}
+
+export function reviewerTeams(tenant: string, actor: string): string[] {
+  return tenantReviewerTeams(tenant, actor).get(actor) ?? [];
+}
+
+export function configuredReviewerCounts(tenant: string) {
+  const counts = new Map<string, number>();
+  for (const teams of tenantReviewerTeams(tenant).values()) {
+    for (const team of new Set(teams)) counts.set(team, (counts.get(team) ?? 0) + 1);
+  }
+  return counts;
 }
 
 type DispatchResult = { status: "succeeded" | "failed" | "uncertain"; reference?: string };
@@ -49,9 +62,8 @@ function connectorUrl(raw: unknown): string | undefined {
   }
 }
 
-/** Resolve the operator-configured tenant endpoint before claiming an approval. */
-export function businessDispatcher(tenant: string) {
-  let config: {url: string; token: string} | undefined;
+function findConnector(tenant: string) {
+  let config: { url: string; token: string; zendesk: boolean } | undefined;
   for (const entry of configuredList("MONOLITH_BUSINESS_CONNECTORS_JSON")) {
     if (!entry || typeof entry !== "object" || !("tenant" in entry) || !identity(entry.tenant) ||
         !("url" in entry) || !("token" in entry) || !isBearerToken(entry.token)) {
@@ -61,11 +73,25 @@ export function businessDispatcher(tenant: string) {
     if (!url) throw new TriageError(503, "business connector URL is invalid");
     if (entry.tenant === tenant) {
       if (config) throw new TriageError(503, "multiple connectors configured for tenant");
-      config = { url, token: entry.token };
+      config = { url, token: entry.token, zendesk: "provider" in entry && entry.provider === "zendesk" };
     }
   }
+  return config;
+}
+
+function connectorConfig(tenant: string) {
+  const config = findConnector(tenant);
   if (!config) throw new TriageError(503, "configure a connector for this tenant before approving");
-  const {url, token} = config;
+  return config;
+}
+
+export function usesZendeskConnector(tenant: string) {
+  return findConnector(tenant)?.zendesk === true;
+}
+
+/** Resolve the operator-configured tenant endpoint before claiming an approval. */
+export function businessDispatcher(tenant: string) {
+  const { url, token } = connectorConfig(tenant);
   return async (id: string, action: BusinessAction): Promise<DispatchResult> => {
     try {
       const response = await fetch(url, {
@@ -86,4 +112,80 @@ export function businessDispatcher(tenant: string) {
     } catch { /* A lost or malformed acknowledgement cannot prove whether a write occurred. */ }
     return { status: "uncertain" };
   };
+}
+
+const zendeskTicketId = /^[1-9][0-9]{0,17}$/;
+
+async function zendeskInspection(tenant: string, query: Record<string, string>) {
+  const { url, token, zendesk } = connectorConfig(tenant);
+  if (!zendesk) throw new TriageError(503, "configure this tenant's connector with provider zendesk");
+  const endpoint = new URL(url);
+  endpoint.search = new URLSearchParams(query).toString();
+  try {
+    const response = await fetch(endpoint, {
+      method: "GET", headers: { authorization: `Bearer ${token}` },
+      redirect: "error", cache: "no-store", signal: AbortSignal.timeout(8000),
+    });
+    if (response.status === 403) {
+      await response.body?.cancel();
+      throw new TriageError(422, "the ticket is outside the configured Zendesk allowlist");
+    }
+    if (response.ok) {
+      const result = await readJsonBody(response, query.operation === "read" ? 64 * 1024 : 2048);
+      if (result && typeof result === "object") return result as Record<string, unknown>;
+    } else {
+      await response.body?.cancel();
+    }
+  } catch (error) {
+    if (error instanceof TriageError) throw error;
+  }
+  throw new TriageError(502, "the Zendesk connector could not verify this request");
+}
+
+export async function checkZendeskTicket(tenant: string, ticket: unknown) {
+  if (typeof ticket !== "string" || !zendeskTicketId.test(ticket)) {
+    throw new TriageError(422, "enter an allowlisted Zendesk ticket ID");
+  }
+  const result = await zendeskInspection(tenant, { operation: "check", ticket });
+  const target = typeof result.sandbox === "string" && zendeskTarget(`zendesk:${result.sandbox}:${ticket}`);
+  if (result.ticket !== ticket || !target) {
+    throw new TriageError(502, "the Zendesk connector returned an unexpected ticket");
+  }
+  return target;
+}
+
+export async function zendeskWorkloadTicket(target: NonNullable<ReturnType<typeof zendeskTarget>>, tenant: string, read: boolean) {
+  const result = await zendeskInspection(tenant, { operation: read ? "read" : "check", ticket: target.ticket, sandbox: target.sandbox });
+  if (result.ticket !== target.ticket || result.sandbox !== target.sandbox) {
+    throw new TriageError(502, "the Zendesk connector returned an unexpected ticket");
+  }
+  if (!read) return target;
+  const { subject, description, status } = result;
+  if (typeof subject !== "string" || subject.length > 512 || typeof description !== "string" || description.length > 8000 ||
+      typeof status !== "string" || !/^[a-z_]{1,32}$/.test(status)) {
+    throw new TriageError(502, "the Zendesk connector returned invalid ticket content");
+  }
+  return { ...target, subject, description, status };
+}
+
+export async function lookupZendeskReceipt(tenant: string, id: string, action: BusinessAction) {
+  const recipient = zendeskActionTarget(action);
+  if (!recipient || (action.kind !== "customer_reply" && action.kind !== "zendesk_status")) {
+    throw new TriageError(422, "this decision is not a Zendesk action");
+  }
+  // Encode the same sorted fields and separators as the connector's existing SQLite claims.
+  const canonical = action.kind === "zendesk_status"
+    ? `{"fromStatus": ${JSON.stringify(action.fromStatus)}, "kind": "zendesk_status", "recipient": ${JSON.stringify(action.recipient)}, "status": ${JSON.stringify(action.status)}}`
+    : `{"body": ${JSON.stringify(action.body)}, "kind": "customer_reply", "recipient": ${JSON.stringify(action.recipient)}}`;
+  const digest = createHash("sha256").update(canonical).digest("hex");
+  const result = await zendeskInspection(tenant, { operation: "receipt", id, digest });
+  if (result.id === id) {
+    if (result.status === "unresolved") return null;
+    const reference = result.reference;
+    if (result.status === "succeeded" && typeof reference === "string" &&
+        new RegExp(`^zendesk-ticket-${recipient.ticket}-${action.kind === "zendesk_status" ? "status-audit" : "comment"}-[1-9][0-9]{0,19}$`).test(reference)) {
+      return reference;
+    }
+  }
+  throw new TriageError(502, "the Zendesk connector returned an invalid receipt");
 }
