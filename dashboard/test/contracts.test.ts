@@ -928,6 +928,55 @@ test("event streams release broker subscriptions when readers cancel", async () 
   assert.ok(subscriber, "the broker was subscribed before history replay");
 });
 
+test("scoped event streams only invalidate the selected session without replay", async () => {
+  let subscriber: ((event: ReturnType<typeof normalizeEvent>) => void) | undefined;
+  let historyReads = 0;
+  let unsubscribeCalls = 0;
+  const stream = createEventStream(
+    new Request("http://localhost/api/events?agent_id=agent-a&session_id=session-a"),
+    "tenant-a",
+    {
+      subscribe(tenantId, callback) {
+        assert.equal(tenantId, "tenant-a");
+        subscriber = callback;
+        return () => { unsubscribeCalls++; };
+      },
+    },
+    async () => {
+      historyReads++;
+      return [];
+    },
+    { agentId: "agent-a", sessionId: "session-a" },
+  );
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  try {
+    assert.equal(decoder.decode((await reader.read()).value), ": subscribed\n\n");
+    const emit = (agent_id: string, session_id: string) => subscriber!(
+      normalizeEvent({ module: "mcp-shield", event_type: "probe", agent_id, session_id }),
+    );
+    let invalidated = false;
+    const update = reader.read().then(({ value }) => {
+      invalidated = true;
+      return decoder.decode(value);
+    });
+    emit("agent-b", "session-a");
+    emit("agent-a", "session-b");
+    await Promise.resolve();
+    assert.equal(invalidated, false);
+    emit("agent-a", "session-a");
+    assert.equal(await update, "data: {}\n\n");
+    emit("agent-a", "session-a");
+    emit("agent-a", "session-a");
+    assert.equal(decoder.decode((await reader.read()).value), "data: {}\n\n");
+    assert.equal((await reader.read()).done, true);
+  } finally {
+    await reader.cancel();
+  }
+  assert.equal(unsubscribeCalls, 1);
+  assert.equal(historyReads, 0);
+});
+
 test("event streams replay history before buffered live events without duplicates", async () => {
   let subscriber: ((event: ReturnType<typeof normalizeEvent>) => void) | undefined;
   let resolveHistory!: (events: ReturnType<typeof normalizeEvent>[]) => void;

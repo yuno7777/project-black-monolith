@@ -49,7 +49,28 @@ export default function FirstSession({
     const controller = new AbortController();
     const params = new URLSearchParams(target);
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let stream: EventSource | undefined;
+    let connected = false;
+    let checking = false;
+    let dirty = false;
+    let lastSnapshot = 0;
+    function cancelScheduledCheck() {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    function schedule(delay = 200) {
+      if (document.hidden || timer !== undefined) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        void check();
+      }, delay);
+    }
     async function check() {
+      if (checking) {
+        dirty = true;
+        return;
+      }
+      checking = true;
       try {
         const reply = await fetch(`/api/onboarding/session?${params}`, {
           cache: "no-store", signal: controller.signal,
@@ -57,6 +78,7 @@ export default function FirstSession({
         if (!reply.ok) throw new Error("Session check failed");
         const next: SetupSession = await reply.json();
         if (controller.signal.aborted) return;
+        lastSnapshot = Date.now();
         setReport(next);
         setCheckError("");
       } catch {
@@ -64,13 +86,41 @@ export default function FirstSession({
         setReport(null);
         setCheckError("Session verification could not reach the ledger. Retry the check.");
       } finally {
-        if (!controller.signal.aborted) timer = setTimeout(check, 5000);
+        checking = false;
+        if (dirty && !controller.signal.aborted) {
+          dirty = false;
+          schedule();
+        }
       }
     }
-    void check();
+    function visibilityChanged() {
+      stream?.close();
+      connected = false;
+      cancelScheduledCheck();
+      if (document.hidden) return;
+      schedule(1000);
+      if (typeof EventSource === "undefined") return;
+      stream = new EventSource(`/api/events?${params}`);
+      stream.onopen = () => {
+        connected = true;
+        cancelScheduledCheck();
+        schedule();
+      };
+      stream.onmessage = () => schedule();
+      stream.onerror = () => { connected = false; };
+    }
+    visibilityChanged();
+    document.addEventListener("visibilitychange", visibilityChanged);
+    const fallback = setInterval(() => {
+      // The transport can stay open while its database listener reconnects.
+      if (!connected || Date.now() - lastSnapshot >= 55_000) schedule();
+    }, 30_000);
     return () => {
       controller.abort();
-      clearTimeout(timer);
+      stream?.close();
+      cancelScheduledCheck();
+      clearInterval(fallback);
+      document.removeEventListener("visibilitychange", visibilityChanged);
     };
   }, [target, revision]);
 
