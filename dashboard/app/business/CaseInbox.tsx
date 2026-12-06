@@ -23,22 +23,23 @@ function usePage<T>(path: string, revision: number) {
   return result?.key === key ? result : undefined;
 }
 
-function Pager({ cursors, setCursors, next, disabled }: {
+export function Pager({ cursors, setCursors, next, disabled }: {
   cursors: string[]; setCursors: (cursors: string[]) => void; next?: string | null; disabled: boolean;
 }) {
-  return <div className="biz-buttons">
+  return <nav className="biz-buttons" aria-label="History pages">
+    <span role="status">Page {cursors.length + 1}</span>
     <button className="ghost-btn" disabled={disabled || !cursors.length}
       onClick={() => setCursors(cursors.slice(0, -1))}>Previous page</button>
     <button className="ghost-btn" disabled={disabled || !next}
       onClick={() => { if (next) setCursors([...cursors, next]); }}>Next page</button>
-  </div>;
+  </nav>;
 }
 
 function CaseHistory({ caseId, operator, revision, busy, save, close }: {
   caseId: string; operator: Operator; revision: number; busy: boolean; save: Save; close: () => void;
 }) {
   const [cursors, setCursors] = useState<string[]>([]);
-  const query = new URLSearchParams({ caseId });
+  const query = new URLSearchParams({ caseId, view: "case" });
   const before = cursors.at(-1);
   if (before) query.set("before", before);
   const result = usePage<History>(`?${query}`, revision);

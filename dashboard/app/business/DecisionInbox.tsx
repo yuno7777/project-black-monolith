@@ -46,19 +46,21 @@ export function DecisionReview({ item, busy, save, canReview }: { item: Decision
   </article>;
 }
 
-export function DecisionInbox({ decisions, operator, filter, setFilter, search, setSearch, busy, save }: {
+export function DecisionInbox({ decisions, operator, filter, setFilter, search, submitSearch, busy, save }: {
   decisions: Decision[]; operator: { role: string; teams: string[] }; filter: Filter; setFilter: (v: Filter) => void;
-  search: string; setSearch: (value: string) => void; busy: boolean; save: Save;
+  search: string; submitSearch: (value: string) => void; busy: boolean; save: Save;
 }) {
-  const visible = decisions.filter((item) => {
-    return [item.id, item.case_id, item.agent_id, item.reviewer_team, item.reference].some((value) => value?.toLowerCase().includes(search.toLowerCase().trim()));
-  });
-  return <><div className="biz-panel biz-grid">
+  return <><form className="biz-panel biz-grid" onSubmit={(event) => {
+    event.preventDefault();
+    submitSearch(String(new FormData(event.currentTarget).get("decisionSearch") ?? "").trim());
+  }}>
     <label>Status<select disabled={busy} value={filter} onChange={(event) => setFilter(event.target.value as Filter)}>{Object.entries(options).map(([key, value]) => <option key={key} value={key}>{value}</option>)}</select></label>
-    <label>Find a decision<input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Case, agent, team, or decision ID" /></label>
-  </div>
-    {visible.length === 0 && <p className="biz-empty">{decisions.length ? "No loaded decisions match your filters." : "No business actions match this view."}</p>}
-    {visible.map((item) => <DecisionReview key={item.id + item.status} item={item} busy={busy} save={save}
+    <label>Find a decision<input key={search} name="decisionSearch" type="search" defaultValue={search}
+      maxLength={128} disabled={busy} placeholder="Case, agent, team, or decision ID" /></label>
+    <div><button className="ghost-btn" disabled={busy}>Search decisions</button></div>
+  </form>
+    {decisions.length === 0 && <p className="biz-empty">No business actions match this view.</p>}
+    {decisions.map((item) => <DecisionReview key={item.id + item.status} item={item} busy={busy} save={save}
       canReview={operator.role !== "viewer" && operator.teams.includes(item.reviewer_team)} />)}
   </>;
 }

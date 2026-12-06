@@ -338,6 +338,44 @@ paths:
       responses:
         "200": { description: Read-only comparison or newly published policy. }
         "409": { description: The active revision changed after preview. }
+  /api/business:
+    get:
+      operationId: readBusinessWorkspace
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: view
+          in: query
+          description: Omit to read the full workspace. Case history requires caseId.
+          schema: { type: string, enum: [decisions, activity, case] }
+        - name: before
+          in: query
+          description: Cursor from the previous decision page.
+          schema: { type: string, format: uuid }
+        - name: activityBefore
+          in: query
+          description: Cursor from the previous activity page.
+          schema: { type: string, format: uuid }
+        - name: status
+          in: query
+          schema: { type: string, enum: [pending, dispatching, denied, changes_requested, succeeded, failed, uncertain, expired, stale, revoked, needs_review] }
+        - name: id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: caseId
+          in: query
+          schema: { type: string, maxLength: 128 }
+        - name: search
+          in: query
+          description: Case-insensitive literal search across the decision ID, case, agent, review team, and receipt reference.
+          schema: { type: string, maxLength: 128 }
+      responses:
+        "200":
+          description: A tenant-scoped workspace or the requested history page. Decision pages contain up to 50 rows, and activity pages contain up to 100 rows.
+          headers:
+            Cache-Control:
+              schema: { type: string, const: "private, no-store" }
+        "422": { description: The view, filters, or pagination cursor is invalid. }
   /api/business/cases/evidence:
     get:
       operationId: downloadBusinessCaseEvidence

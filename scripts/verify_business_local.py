@@ -235,3 +235,50 @@ def check_workflow(env, psql, api, tenant, agent, tokens, workload, writes):
             env=env, check=True, capture_output=True, text=True, timeout=15,
         )
         require(result.stdout.strip() == str(count), "Restricted database role failed tenant isolation check.")
+
+    check_history_pages(env, psql, api, tenant, tokens, first["id"], pending["id"], writes)
+
+
+def check_history_pages(env, psql, api, tenant, tokens, first_id, old_id, writes):
+    """Verify fixed-size read views and search against an older decision."""
+    subprocess.run(
+        [psql, env["DATABASE_ADMIN_URL"], "-X", "-v", "ON_ERROR_STOP=1", "-c", f"""
+        insert into monolith.business_decisions
+          (tenant_id,agent_id,session_id,request_id,case_id,template_id,action,digest,reviewer_team,reason,status,created_at)
+        select d.tenant_id,d.agent_id,d.session_id,gen_random_uuid(),d.case_id,d.template_id,
+          d.action,d.digest,d.reviewer_team,'History fixture','denied',statement_timestamp()
+        from monolith.business_decisions d cross join generate_series(1,55)
+        where d.tenant_id='{tenant}' and d.id='{first_id}';
+        insert into monolith.business_activity (tenant_id,decision_id,actor,event,note,created_at)
+        select '{tenant}','{first_id}','fixture-reviewer','reviewed','History activity',statement_timestamp()
+        from generate_series(1,105);
+        """], env=env, check=True, capture_output=True, timeout=15,
+    )
+    viewer = tokens["read-only"]
+    provider_calls = len(writes)
+    history = request(api + "?view=decisions", viewer)
+    require(set(history) == {"decisions", "next"} and len(history["decisions"]) == 50 and history["next"],
+            "Decision page included unrelated workspace data or exceeded its limit.")
+    tail = request(api + f"?view=decisions&before={history['next']}", viewer)
+    records = [row["id"] for row in history["decisions"] + tail["decisions"]]
+    require(len(records) == len(set(records)) == 61 and old_id not in records[:50] and old_id in records[50:],
+            "Decision pages lost an older decision or returned duplicate rows.")
+    matched = request(api + "?view=decisions&search=CASE-REVOKED", viewer)
+    require([row["id"] for row in matched["decisions"]] == [old_id], "Search missed an older decision.")
+    require(not request(api + "?view=decisions&search=%25", viewer)["decisions"], "Search treated % as a wildcard.")
+    activity = request(api + "?view=activity", viewer)
+    require(set(activity) == {"activity", "activityNext"} and len(activity["activity"]) == 100 and activity["activityNext"],
+            "Activity page included unrelated workspace data or exceeded its limit.")
+    older = request(api + f"?view=activity&activityBefore={activity['activityNext']}", viewer)
+    require(not {row["id"] for row in activity["activity"]} & {row["id"] for row in older["activity"]},
+            "Activity pages overlap.")
+    case = request(api + "?view=case&caseId=case-revoked", viewer)
+    require([row["id"] for row in case["decisions"]] == [old_id] and
+            {row["decision_id"] for row in case["activity"]} == {old_id} and "report" not in case,
+            "Case history was not limited to the requested case.")
+    outsider = request(api + f"?view=decisions&before={history['next']}", tokens["other-manager"])
+    require(not outsider["decisions"], "A different tenant could use a decision cursor.")
+    request(api + "?view=case", viewer, expected=422)
+    request(api + "?view=unknown", viewer, expected=422)
+    request(api + "?view=activity", {}, expected=401)
+    require(len(writes) == provider_calls, "Browsing business history called the provider.")

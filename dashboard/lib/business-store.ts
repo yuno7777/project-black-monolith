@@ -476,35 +476,74 @@ export function assignBusinessCase(tenant: string, actor: string, teams: string[
   });
 }
 
-type WorkspacePage = {before?: string; activityBefore?: string; status?: string; id?: string; caseId?: string};
+type WorkspacePage = {before?: string; activityBefore?: string; status?: string; id?: string; caseId?: string; search?: string};
+type HistoryView = "decisions" | "activity" | "case";
 
-export function businessWorkspace(tenant: string, page: WorkspacePage = {}) {
+function validateWorkspacePage(page: WorkspacePage) {
   if ([page.before,page.activityBefore,page.id].some(value => value !== undefined && !UUID.test(value)) ||
       (page.caseId !== undefined && !ID.test(page.caseId)) ||
       (page.status !== undefined && !["pending","dispatching","denied","changes_requested","succeeded","failed",
-        "uncertain","expired","stale","revoked","needs_review"].includes(page.status))) {
-    throw new TriageError(422, "invalid decision status or cursor");
+        "uncertain","expired","stale","revoked","needs_review"].includes(page.status)) ||
+      (page.search !== undefined && (page.search.length > 128 || [...page.search].some(char => {
+        const code = char.charCodeAt(0);
+        return code < 32 || code === 127;
+      })))) {
+    throw new TriageError(422, "invalid decision filter or cursor");
   }
+}
+
+async function readDecisionPage(db: PoolClient, tenant: string, page: WorkspacePage) {
+  const result = await db.query<BusinessDecision & {effective_status: Status}>(`select d.*,s.effective_status
+    from monolith.business_decisions d cross join lateral (select ${EFFECTIVE_STATUS} as effective_status) s
+    where d.tenant_id=$1 and ($2::uuid is null or (d.created_at,d.id)<(
+      select created_at,id from monolith.business_decisions where tenant_id=$1 and id=$2))
+      and ($3::text is null or effective_status=$3 or ($3='needs_review' and effective_status in ('pending','uncertain')))
+      and ($4::uuid is null or d.id=$4)
+      and ($5::text is null or d.case_id=$5)
+      and ($6::text is null or strpos(lower(concat_ws(chr(10),
+        d.id::text,d.case_id,d.agent_id,d.reviewer_team,d.reference)), lower($6))>0)
+    order by d.created_at desc,d.id desc limit 51`,
+  [tenant, page.before ?? null, page.status ?? null, page.id ?? null, page.caseId ?? null, page.search?.trim() || null]);
+  return {
+    decisions: result.rows.slice(0,50).map(row => ({...row,status:row.effective_status})),
+    next: result.rows.length > 50 ? result.rows[49].id : null,
+  };
+}
+
+async function readActivityPage(db: PoolClient, tenant: string, page: WorkspacePage) {
+  const result = await db.query<Activity>(`select * from monolith.business_activity a where tenant_id=$1
+    and ($2::uuid is null or (a.created_at,a.id)<(
+      select created_at,id from monolith.business_activity where tenant_id=$1 and id=$2))
+    and ($3::text is null or exists (
+      select 1 from monolith.business_decisions d
+      where d.tenant_id=a.tenant_id and d.id=a.decision_id and d.case_id=$3))
+    order by created_at desc,id desc limit 101`, [tenant, page.activityBefore ?? null, page.caseId ?? null]);
+  return {
+    activity: result.rows.slice(0,100),
+    activityNext: result.rows.length > 100 ? result.rows[99].id : null,
+  };
+}
+
+export function businessHistory(tenant: string, page: WorkspacePage, view: HistoryView) {
+  validateWorkspacePage(page);
+  if (view === "case" && !page.caseId) throw new TriageError(422, "a case ID is required");
+  return withTenantDb(tenant, async db => {
+    if (view === "activity") return readActivityPage(db, tenant, page);
+    const decisions = await readDecisionPage(db, tenant, page);
+    if (view === "decisions") return decisions;
+    return { ...decisions, ...await readActivityPage(db, tenant, page) };
+  });
+}
+
+export function businessWorkspace(tenant: string, page: WorkspacePage = {}) {
+  validateWorkspacePage(page);
   return withTenantDb(tenant, async db => {
     const agents = await db.query<BusinessAgent>(`select a.*,(select max(d.created_at) from monolith.business_decisions d
       where d.tenant_id=a.tenant_id and d.agent_id=a.agent_id) as last_activity
       from monolith.business_agents a where tenant_id=$1 order by agent_id`, [tenant]);
     const policy = await currentPolicy(db, tenant);
-    const decisions = await db.query<BusinessDecision & {effective_status: Status}>(`select d.*,s.effective_status
-      from monolith.business_decisions d cross join lateral (select ${EFFECTIVE_STATUS} as effective_status) s
-      where d.tenant_id=$1 and ($2::uuid is null or (d.created_at,d.id)<(
-        select created_at,id from monolith.business_decisions where tenant_id=$1 and id=$2))
-        and ($3::text is null or effective_status=$3 or ($3='needs_review' and effective_status in ('pending','uncertain')))
-        and ($4::uuid is null or d.id=$4)
-        and ($5::text is null or d.case_id=$5)
-      order by d.created_at desc,d.id desc limit 51`, [tenant,page.before ?? null,page.status ?? null,page.id ?? null,page.caseId ?? null]);
-    const activity = await db.query<Activity>(`select * from monolith.business_activity a where tenant_id=$1
-      and ($2::uuid is null or (a.created_at,a.id)<(
-        select created_at,id from monolith.business_activity where tenant_id=$1 and id=$2))
-      and ($3::text is null or exists (
-        select 1 from monolith.business_decisions d
-        where d.tenant_id=a.tenant_id and d.id=a.decision_id and d.case_id=$3))
-      order by created_at desc,id desc limit 101`, [tenant,page.activityBefore ?? null,page.caseId ?? null]);
+    const decisions = await readDecisionPage(db, tenant, page);
+    const activity = await readActivityPage(db, tenant, page);
     const report = await db.query<Report>(`select
       count(*) filter(where status='pending' and expires_at>now())::integer as pending,
       count(*) filter(where status='expired' or (status='pending' and expires_at<=now()))::integer as overdue,
@@ -514,10 +553,7 @@ export function businessWorkspace(tenant: string, page: WorkspacePage = {}) {
       count(*) filter(where status='succeeded')::integer as succeeded,
       avg(extract(epoch from reviewed_at-created_at))::float8 as mean_review_seconds
       from monolith.business_decisions where tenant_id=$1`, [tenant]);
-    return {agents: agents.rows, policy, decisions: decisions.rows.slice(0,50).map(row => ({...row,status:row.effective_status})),
-      activity: activity.rows.slice(0,100), report: report.rows[0],
-      next: decisions.rows.length > 50 ? decisions.rows[49].id : null,
-      activityNext: activity.rows.length > 100 ? activity.rows[99].id : null};
+    return {agents: agents.rows, policy, ...decisions, ...activity, report: report.rows[0]};
   });
 }
 

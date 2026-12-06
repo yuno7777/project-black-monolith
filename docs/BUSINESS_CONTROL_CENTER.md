@@ -190,9 +190,11 @@ sends awaiting provider reconciliation. The report also counts denials,
 change requests and confirmed actions and shows average review time. Each
 activity entry records an actor and a timestamp. Use **View decision** on an
 entry to inspect its case, exact proposal, reviewer and available receipt.
-Use **All decisions** and search for `case-51` to follow both the refund and
-customer message. The example contributes two confirmed actions when the connector
-has acknowledged both.
+Use **All decisions**, enter `case-51`, and select **Search decisions** to
+follow both the refund and customer message. Search covers the tenant's
+matching decision history. Use **Previous page** and **Next page** to
+browse decisions or activity while keeping the current filter. The example
+contributes two confirmed actions when the connector has acknowledged both.
 
 ## Work from the shared case inbox
 
