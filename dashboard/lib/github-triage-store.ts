@@ -21,6 +21,9 @@ type TriageRow = {
 };
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+const activeSessionRevokedAt = `(select r.revoked_at from monolith.revoked_sessions r
+  where r.tenant_id = actions.tenant_id and r.agent_id = actions.agent_id
+    and r.session_id = actions.session_id and r.restored_at is null)`;
 
 export function triageId(value: unknown): string {
   if (typeof value !== "string" || !UUID.test(value)) throw new TriageError(422, "an action UUID is required");
@@ -63,9 +66,7 @@ export function listActions(tenant: string, before?: string) {
       `select actions.*, (expires_at <= clock_timestamp()) as expired,
               (reconciliation_outcome is null and (status = 'uncertain' or
                 (status = 'dispatching' and reviewed_at < clock_timestamp() - interval '1 minute'))) as can_reconcile,
-              (select r.revoked_at from monolith.revoked_sessions r where r.tenant_id = actions.tenant_id
-                and r.agent_id = actions.agent_id and r.session_id = actions.session_id
-                and r.restored_at is null) as session_revoked_at
+              ${activeSessionRevokedAt} as session_revoked_at
          from monolith.github_triage_actions actions where tenant_id = $1
           and ($2::uuid is null or (created_at, id) < (
             select created_at, id from monolith.github_triage_actions where tenant_id = $1 and id = $2
@@ -77,6 +78,25 @@ export function listActions(tenant: string, before?: string) {
       actions: rows.map((row) => row.status === "pending" && row.expired ? { ...row, status: "expired" } : row),
       next: result.rows.length > rows.length ? rows.at(-1)?.id : null,
     };
+  });
+}
+
+export function readActionEvidence(tenant: string, id: string) {
+  return withTenantDb(tenant, async (db) => {
+    const result = await db.query<Record<string, unknown>>(
+      `select id, tenant_id, agent_id, session_id, repository, issue, kind, digest,
+              case when status = 'pending' and expires_at <= statement_timestamp()
+                then 'expired' else status end as status,
+              status as recorded_status, created_at, expires_at, reviewer, reviewed_at,
+              finished_at, github_status, github_comment_id, blocked_by_workflow_policy,
+              reconciliation_outcome, reconciled_by, reconciled_at,
+              ${activeSessionRevokedAt} as session_revoked_at
+         from monolith.github_triage_actions actions where tenant_id = $1 and id = $2`,
+      [tenant, id],
+    );
+    const action = result.rows[0];
+    if (!action) throw new TriageError(404, "action not found");
+    return action;
   });
 }
 

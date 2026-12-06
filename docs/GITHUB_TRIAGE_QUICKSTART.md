@@ -72,6 +72,13 @@ queue and in GitHub. A proposal expires after 15 minutes. Use **Revoke session**
 from a proposal to stop new calls by that workload. See the
 [pilot operations runbook](PILOT_OPERATIONS.md) for recovery.
 
+Select **Download decision evidence** on an approval card to save a JSON
+snapshot for a case handoff. It includes the action digest, issue, workload,
+reviewer, timestamps, GitHub receipt, and any recorded reconciliation outcome.
+The export omits the draft text and free-text reviewer notes. Signed-in
+viewers can download records from their own tenant. Downloading reads the
+dashboard ledger and leaves the approval and GitHub issue as they were.
+
 ## Record live acceptance evidence
 
 Use a disposable issue in the dedicated repository. Prepare two existing

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
 import { Pool } from "pg";
-import { POST as review } from "../app/api/github/triage/[id]/route";
+import { GET as downloadEvidence, POST as review } from "../app/api/github/triage/[id]/route";
 import { GET as list, POST as propose } from "../app/api/github/triage/route";
 import { GET as read } from "../app/api/github/issues/[issue]/route";
 import { getDb } from "../lib/db";
@@ -31,6 +31,7 @@ test("PostgreSQL-backed triage sends each approved action once", {
   const workloadToken = `workload-test-${fixtureId}`;
   const secondWorkloadToken = `second-workload-test-${fixtureId}`;
   const operatorToken = `reviewer-test-${fixtureId}`;
+  const viewerToken = `viewer-test-${fixtureId}`;
   const otherOperatorToken = `unrelated-reviewer-test-${fixtureId}`;
   const admin = new Pool({ connectionString: process.env.MONOLITH_TRIAGE_TEST_DATABASE_ADMIN_URL });
   t.after(async () => {
@@ -52,11 +53,12 @@ test("PostgreSQL-backed triage sends each approved action once", {
   }]);
   process.env.OPERATOR_TOKENS_JSON = JSON.stringify({
     reviewer: { token: operatorToken, role: "analyst", tenant_id: tenant },
+    viewer: { token: viewerToken, role: "viewer", tenant_id: tenant },
     other: { token: otherOperatorToken, role: "analyst", tenant_id: `${tenant}-other` },
   });
   const writes: { url: string; method?: string; body?: BodyInit | null }[] = [];
   let ambiguousWrite = false;
-  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+  const providerFetch = t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     assert.ok(url.startsWith("https://api.github.com/repos/example/test-repository/issues/"));
     if (init.method === "GET") return Response.json({ title: "Fixture issue", body: "An issue", labels: [] });
     writes.push({ url, method: init.method, body: init.body });
@@ -67,6 +69,7 @@ test("PostgreSQL-backed triage sends each approved action once", {
   const api = "http://localhost/api/github";
   const workload = { "x-monolith-workload-token": workloadToken };
   const reviewer = { authorization: `Bearer ${operatorToken}` };
+  const viewer = { authorization: `Bearer ${viewerToken}` };
   const other = { authorization: `Bearer ${otherOperatorToken}` };
   const request = (path: string, headers: Record<string, string>, body?: unknown) => new Request(`${api}${path}`, {
     headers: { ...headers, "content-type": "application/json" },
@@ -86,6 +89,12 @@ test("PostgreSQL-backed triage sends each approved action once", {
     request(`/triage/${action.id}`, headers, { decision: "reconcile", digest: action.digest, outcome, note }),
     { params: Promise.resolve({ id: action.id }) },
   );
+  const exportAction = async (id: string, headers: Record<string, string> = viewer) => {
+    const calls = providerFetch.mock.callCount();
+    const response = await downloadEvidence(request(`/triage/${id}`, headers), { params: Promise.resolve({ id }) });
+    assert.equal(providerFetch.mock.callCount(), calls, "an evidence download must use only the local ledger");
+    return response;
+  };
   const expectStatus = async (response: Response, expected: string) => {
     assert.equal(response.status, 200);
     assert.equal((await response.json()).action.status, expected);
@@ -98,6 +107,11 @@ test("PostgreSQL-backed triage sends each approved action once", {
 
   const requestId = randomUUID();
   const reply = await draft("reply", " Exact draft\n", requestId);
+  assert.equal((await exportAction(reply.id, {})).status, 401);
+  assert.equal((await exportAction(reply.id, workload)).status, 401);
+  assert.equal((await exportAction(reply.id, other)).status, 404);
+  assert.equal((await exportAction(randomUUID())).status, 404);
+  assert.equal((await exportAction("not-a-uuid")).status, 422);
   assert.equal((await draft("reply", " Exact draft\n", requestId)).id, reply.id);
   const changed = await propose(request("/triage", workload, {
     request_id: requestId, issue: 7, action: { kind: "reply", value: "Changed draft" },
@@ -113,12 +127,30 @@ test("PostgreSQL-backed triage sends each approved action once", {
   await expectStatus(concurrent.find((response) => response.status === 200)!, "succeeded");
   assert.equal(writes[0].body, JSON.stringify({ body: " Exact draft\n" }));
   assert.equal(writes.length, 1);
+  const receipt = await exportAction(reply.id);
+  assert.equal(receipt.status, 200);
+  assert.equal(receipt.headers.get("cache-control"), "private, no-store");
+  assert.equal(receipt.headers.get("content-disposition"), `attachment; filename="monolith-approval-${reply.id}.json"`);
+  const evidence = await receipt.json();
+  assert.equal(evidence.schema, "project-black-monolith/github-approval-evidence@1");
+  assert.equal(evidence.exported_by, "viewer");
+  assert.equal(evidence.action.tenant_id, tenant);
+  assert.equal(evidence.action.digest, reply.digest);
+  assert.equal(evidence.action.reviewer, "reviewer");
+  assert.equal(evidence.action.status, "succeeded");
+  assert.equal(evidence.action.github_status, 201);
+  assert.equal(evidence.action.github_comment_id, "42");
+  assert.equal(Object.hasOwn(evidence.action, "value"), false);
+  assert.equal(JSON.stringify(evidence).includes("Exact draft"), false);
 
   const denied = await draft("add_label", "needs-review");
   await expectStatus(await decide(denied, "deny"), "denied");
   assert.equal((await decide(denied)).status, 409);
   const expired = await draft();
   await admin.query("update monolith.github_triage_actions set expires_at = now() where id = $1", [expired.id]);
+  const expiredEvidence = (await (await exportAction(expired.id)).json()).action;
+  assert.equal(expiredEvidence.status, "expired");
+  assert.equal(expiredEvidence.recorded_status, "pending");
   await expectStatus(await decide(expired), "expired");
   assert.equal(writes.length, 1);
 
@@ -145,6 +177,10 @@ test("PostgreSQL-backed triage sends each approved action once", {
   assert.equal(verifiedRow.reconciliation_outcome, "applied");
   assert.equal(verifiedRow.reconciled_by, "reviewer");
   assert.equal(verifiedRow.reviewer, "reviewer");
+  const reconciliationEvidence = (await (await exportAction(uncertain.id)).json()).action;
+  assert.equal(reconciliationEvidence.reconciliation_outcome, "applied");
+  assert.equal(reconciliationEvidence.reconciled_by, "reviewer");
+  assert.equal(Object.hasOwn(reconciliationEvidence, "reconciliation_note"), false);
   assert.equal((await reconcile(uncertain, "not_applied", "Conflicting outcome")).status, 409);
   assert.equal((await decide(duplicate)).status, 409);
   assert.equal(writes.length, 4);
@@ -166,6 +202,9 @@ test("PostgreSQL-backed triage sends each approved action once", {
   assert.equal((await decide(revoked, "revoke_session", other)).status, 404);
   assert.equal((await decide(revoked, "revoke_session")).status, 200);
   await expectStatus(await decide(revoked), "revoked");
+  const revokedEvidence = (await (await exportAction(revoked.id)).json()).action;
+  assert.equal(revokedEvidence.status, "revoked");
+  assert.ok(revokedEvidence.session_revoked_at);
   assert.equal((await read(request("/issues/7", workload), issue)).status, 403);
   assert.equal(writes.length, 5);
 

@@ -131,8 +131,11 @@ export default function TriagePage() {
                 <div style={{ padding: "16px" }}>
                   <p className="card-meta">Action ID <code>{action.id}</code></p>
                   <p className="card-meta">Agent {action.agent_id} · Session {action.session_id}</p>
-                  <a href={`https://github.com/${action.repository.split("/").map(encodeURIComponent).join("/")}/issues/${action.issue}`}
-                    target="_blank" rel="noreferrer">Open GitHub issue</a>
+                  <div className="triage-links">
+                    <a href={`https://github.com/${action.repository.split("/").map(encodeURIComponent).join("/")}/issues/${action.issue}`}
+                      target="_blank" rel="noreferrer">Open GitHub issue</a>
+                    <a href={`/api/github/triage/${encodeURIComponent(action.id)}`} download>Download decision evidence</a>
+                  </div>
                   <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", marginBlock: "12px" }}>{action.value}</pre>
                   {action.reviewer ? <p className="card-meta">Reviewed by {action.reviewer} · {action.reviewed_at}</p> : null}
                   {action.github_status ? <p className="card-meta">GitHub HTTP {action.github_status}{action.github_comment_id ? ` · Comment ${action.github_comment_id}` : ""}</p> : null}

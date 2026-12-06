@@ -375,6 +375,63 @@ paths:
         "202": { description: The immutable proposal is recorded for review. }
         "409": { description: The request ID is already bound to a different proposal. }
   /api/github/triage/{id}:
+    get:
+      operationId: downloadGitHubApprovalEvidence
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Tenant-scoped decision metadata. The export excludes action content and reviewer notes.
+          headers:
+            Content-Disposition:
+              schema: { type: string }
+              description: JSON attachment with the approval UUID in the filename.
+            Cache-Control:
+              schema: { type: string, const: "private, no-store" }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [schema, exported_at, exported_by, action]
+                additionalProperties: false
+                properties:
+                  schema: { const: "project-black-monolith/github-approval-evidence@1" }
+                  exported_at: { type: string, format: date-time }
+                  exported_by: { type: string }
+                  action:
+                    type: object
+                    additionalProperties: false
+                    required: [id, tenant_id, agent_id, session_id, repository, issue, kind, digest, status, recorded_status, created_at, expires_at]
+                    properties:
+                      id: { type: string, format: uuid }
+                      tenant_id: { type: string }
+                      agent_id: { type: string }
+                      session_id: { type: string }
+                      repository: { type: string }
+                      issue: { type: integer, minimum: 1 }
+                      kind: { type: string, enum: [reply, add_label, remove_label] }
+                      digest: { type: string, pattern: '^[a-f0-9]{64}$' }
+                      status: { type: string }
+                      recorded_status: { type: string }
+                      created_at: { type: string, format: date-time }
+                      expires_at: { type: string, format: date-time }
+                      reviewer: { type: [string, "null"] }
+                      reviewed_at: { type: [string, "null"], format: date-time }
+                      finished_at: { type: [string, "null"], format: date-time }
+                      github_status: { type: [integer, "null"] }
+                      github_comment_id: { type: [string, "null"] }
+                      blocked_by_workflow_policy: { type: boolean }
+                      reconciliation_outcome: { enum: [applied, not_applied, null] }
+                      reconciled_by: { type: [string, "null"] }
+                      reconciled_at: { type: [string, "null"], format: date-time }
+                      session_revoked_at: { type: [string, "null"], format: date-time }
+        "404": { description: The tenant has no approval with this ID. }
+        "422": { description: An approval UUID is required. }
     post:
       operationId: reviewGitHubTriageAction
       security:
