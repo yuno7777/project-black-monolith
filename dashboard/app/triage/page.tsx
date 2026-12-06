@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { isGitHubReviewQueue, type GitHubReviewQueue } from "@/lib/github-review-queue";
 import OperatorBadge from "../components/OperatorBadge";
 import { Rail } from "../components/Sidebar";
 import ThemeToggle from "../components/ThemeToggle";
@@ -35,9 +36,10 @@ type Decision = { decision: "approve" | "deny" | "revoke_session" } |
 
 const labels = { reply: "Reply", add_label: "Add label", remove_label: "Remove label" };
 
-async function listActions(before?: string, signal?: AbortSignal) {
-  const query = before ? `?before=${encodeURIComponent(before)}` : "";
-  const response = await fetch(`/api/github/triage${query}`, { cache: "no-store", signal });
+async function listActions(queue: GitHubReviewQueue, before?: string, signal?: AbortSignal) {
+  const query = new URLSearchParams({ queue });
+  if (before) query.set("before", before);
+  const response = await fetch(`/api/github/triage?${query}`, { cache: "no-store", signal });
   if (!response.ok) throw new Error("Could not load GitHub approvals.");
   return response.json() as Promise<{ actions: Action[]; can_review: boolean; next: string | null }>;
 }
@@ -46,12 +48,16 @@ export default function TriagePage() {
   const [actions, setActions] = useState<Action[]>([]);
   const [canReview, setCanReview] = useState(false);
   const [next, setNext] = useState<string | null>(null);
+  const [queue, setQueue] = useState<GitHubReviewQueue>("all");
+  const [cursors, setCursors] = useState<string[]>([]);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
+  const content = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const controller = new AbortController();
-    listActions(undefined, controller.signal).then((data) => {
+    listActions("all", undefined, controller.signal).then((data) => {
+      if (controller.signal.aborted) return;
       setActions(data.actions);
       setCanReview(data.can_review);
       setNext(data.next);
@@ -63,14 +69,17 @@ export default function TriagePage() {
     return () => controller.abort();
   }, []);
 
-  async function load(before?: string) {
+  async function load(targetQueue: GitHubReviewQueue, targetCursors: string[], changePage = false) {
     setBusy(true);
     setError("");
     try {
-      const data = await listActions(before);
-      setActions((current) => before ? [...current, ...data.actions] : data.actions);
+      const data = await listActions(targetQueue, targetCursors.at(-1));
+      setActions(data.actions);
       setCanReview(data.can_review);
       setNext(data.next);
+      setQueue(targetQueue);
+      setCursors(targetCursors);
+      if (changePage) content.current?.scrollTo({ top: 0 });
     } catch (failure) {
       setError((failure as Error).message);
     } finally {
@@ -99,6 +108,7 @@ export default function TriagePage() {
           can_reconcile: !data.action.reconciliation_outcome && data.action.status === "uncertain",
         } : item;
       }));
+      if (queue !== "all") await load(queue, cursors);
     } catch (failure) {
       setError((failure as Error).message);
     } finally {
@@ -114,14 +124,27 @@ export default function TriagePage() {
           <div className="topbar">
             <h1>GitHub approvals</h1>
             <div className="topbar-right">
-              <button className="ghost-btn" disabled={busy} onClick={() => void load()}>Refresh</button>
+              <button className="ghost-btn" disabled={busy} onClick={() => void load(queue, cursors)}>Refresh</button>
               <OperatorBadge />
               <ThemeToggle />
             </div>
           </div>
-          <div className="content-scroll operations-scroll" aria-busy={busy}>
+          <div className="content-scroll operations-scroll" aria-busy={busy} ref={content}>
+            <div className="triage-queue-controls">
+              <label>Review queue
+                <select value={queue} disabled={busy} onChange={(event) => {
+                  const value = event.target.value;
+                  if (isGitHubReviewQueue(value)) void load(value, [], true);
+                }}>
+                  <option value="all">All actions</option>
+                  <option value="pending">Ready to review</option>
+                  <option value="verification">Needs verification</option>
+                </select>
+              </label>
+              <span role="status">Page {cursors.length + 1} · {actions.length} {actions.length === 1 ? "action" : "actions"}</span>
+            </div>
             {error ? <p className="ops-error" role="alert">{error}</p> : null}
-            {!busy && !error && actions.length === 0 ? <p>No GitHub actions have been proposed.</p> : null}
+            {!busy && !error && actions.length === 0 ? <p>No GitHub actions on this page.</p> : null}
             {actions.map((action) => (
               <article className="card ops-table-card" key={action.id}>
                 <div className="card-head">
@@ -183,7 +206,14 @@ export default function TriagePage() {
                 </div>
               </article>
             ))}
-            {next ? <button className="ghost-btn" disabled={busy} onClick={() => void load(next)}>Load older actions</button> : null}
+            {(cursors.length > 0 || next) && (
+              <nav className="triage-queue-controls" aria-label="GitHub approval pages">
+                <button className="ghost-btn" disabled={busy || cursors.length === 0}
+                  onClick={() => void load(queue, cursors.slice(0, -1), true)}>Previous page</button>
+                <button className="ghost-btn" disabled={busy || !next}
+                  onClick={() => { if (next) void load(queue, [...cursors, next], true); }}>Next page</button>
+              </nav>
+            )}
           </div>
         </main>
       </div>

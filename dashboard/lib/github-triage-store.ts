@@ -1,5 +1,6 @@
 import { withTenantDb } from "@/lib/db";
 import { actionDigest, readIssue, TriageError, writeIssue, type GitHubAction, type githubConfig, type Workload } from "@/lib/github-triage";
+import type { GitHubReviewQueue } from "@/lib/github-review-queue";
 import { currentGitHubPolicy, githubPolicyDecision, lockGitHubPolicy } from "@/lib/github-policy";
 import { lockSession, revokeSession, sessionRevokedIn } from "@/lib/incident-store";
 
@@ -24,6 +25,14 @@ const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const activeSessionRevokedAt = `(select r.revoked_at from monolith.revoked_sessions r
   where r.tenant_id = actions.tenant_id and r.agent_id = actions.agent_id
     and r.session_id = actions.session_id and r.restored_at is null)`;
+const canReconcile = `(reconciliation_outcome is null and status in ('uncertain', 'dispatching')
+  and (status = 'uncertain' or reviewed_at < statement_timestamp() - interval '1 minute'))`;
+const reviewQueueFilter: Record<GitHubReviewQueue, string> = {
+  all: "",
+  pending: `and status = 'pending' and expires_at > statement_timestamp()
+    and ${activeSessionRevokedAt} is null`,
+  verification: `and ${canReconcile}`,
+};
 
 export function triageId(value: unknown): string {
   if (typeof value !== "string" || !UUID.test(value)) throw new TriageError(422, "an action UUID is required");
@@ -60,17 +69,16 @@ export async function proposeAction(workload: Workload, requestId: string, repos
   });
 }
 
-export function listActions(tenant: string, before?: string) {
+export function listActions(tenant: string, before?: string, queue: GitHubReviewQueue = "all") {
   return withTenantDb(tenant, async (db) => {
     const result = await db.query<TriageRow>(
-      `select actions.*, (expires_at <= clock_timestamp()) as expired,
-              (reconciliation_outcome is null and (status = 'uncertain' or
-                (status = 'dispatching' and reviewed_at < clock_timestamp() - interval '1 minute'))) as can_reconcile,
+      `select actions.*, (expires_at <= statement_timestamp()) as expired,
+              coalesce(${canReconcile}, false) as can_reconcile,
               ${activeSessionRevokedAt} as session_revoked_at
          from monolith.github_triage_actions actions where tenant_id = $1
           and ($2::uuid is null or (created_at, id) < (
             select created_at, id from monolith.github_triage_actions where tenant_id = $1 and id = $2
-          ))
+          )) ${reviewQueueFilter[queue]}
         order by created_at desc, id desc limit 51`, [tenant, before ?? null],
     );
     const rows = result.rows.slice(0, 50);

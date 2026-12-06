@@ -217,4 +217,46 @@ test("PostgreSQL-backed triage sends each approved action once", {
   assert.ok(audit.actions.every((action: { id: string; session_revoked_at: string | null }) =>
     action.id === duplicate.id ? action.session_revoked_at === null : Boolean(action.session_revoked_at)));
   assert.deepEqual((await (await list(request("/triage", other))).json()).actions, []);
+
+  const providerCalls = providerFetch.mock.callCount();
+  const queued = await admin.query<{ id: string }>(`
+    insert into monolith.github_triage_actions
+      (tenant_id, agent_id, session_id, request_id, repository, issue, kind, value, digest, created_at)
+    select $1, $2, 'queue-session', gen_random_uuid(), 'example/test-repository',
+      7, 'reply', 'Queue fixture ' || n, repeat('1', 64), statement_timestamp()
+    from generate_series(1, 55) n
+    returning id`, [tenant, agent]);
+  const variants = await admin.query<{ id: string; session_id: string }>(`
+    insert into monolith.github_triage_actions
+      (tenant_id, agent_id, session_id, request_id, repository, issue, kind, value, digest, status,
+       expires_at, reviewed_at)
+    select $1, $2, fixture.session, gen_random_uuid(), 'example/test-repository', 7, 'reply', 'Queue fixture',
+      repeat('1', 64), fixture.status, now() + fixture.expiry, now() + fixture.review
+    from (values
+      ('session', 'pending', interval '5 minutes', null::interval),
+      ('expired-in-queue', 'pending', interval '-1 minute', null),
+      ('unconfirmed', 'uncertain', interval '5 minutes', interval '-2 minutes'),
+      ('dispatch-recent', 'dispatching', interval '5 minutes', interval '0 seconds'),
+      ('dispatch-interrupted', 'dispatching', interval '5 minutes', interval '-2 minutes')
+    ) as fixture(session, status, expiry, review)
+    returning id, session_id`, [tenant, agent]);
+  assert.equal((await list(request("/triage?queue=unexpected", viewer))).status, 422);
+  const firstPage = await (await list(request("/triage?queue=pending", viewer))).json();
+  assert.equal(firstPage.can_review, false);
+  assert.equal(firstPage.actions.length, 50);
+  assert.equal(firstPage.next, firstPage.actions.at(-1).id);
+  const nextPath = `/triage?queue=pending&before=${firstPage.next}`;
+  const secondPage = await (await list(request(nextPath, viewer))).json();
+  assert.equal(secondPage.next, null);
+  const pendingIds = [...firstPage.actions, ...secondPage.actions].map((action: { id: string }) => action.id);
+  assert.deepEqual(pendingIds, [...queued.rows.map(({ id }) => id).sort().reverse(), duplicate.id]);
+  assert.deepEqual((await (await list(request(nextPath, other))).json()).actions, []);
+
+  const verification = await (await list(request("/triage?queue=verification", viewer))).json();
+  const expectedVerification = variants.rows
+    .filter(({ session_id }) => session_id === "unconfirmed" || session_id === "dispatch-interrupted")
+    .map(({ id }) => id).sort();
+  assert.deepEqual(verification.actions.map(({ id }: { id: string }) => id).sort(), expectedVerification);
+  assert.ok(verification.actions.every(({ can_reconcile }: { can_reconcile: boolean }) => can_reconcile));
+  assert.equal(providerFetch.mock.callCount(), providerCalls, "review queues read only the local ledger");
 });

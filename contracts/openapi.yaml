@@ -427,8 +427,13 @@ paths:
         - name: before
           in: query
           schema: { type: string, format: uuid }
+        - name: queue
+          in: query
+          description: Pending proposals awaiting a review or interrupted actions awaiting receipt verification.
+          schema: { type: string, enum: [all, pending, verification], default: all }
       responses:
         "200": { description: Tenant-scoped approval records with a pagination cursor. }
+        "422": { description: The queue filter or cursor is invalid. }
     post:
       operationId: proposeGitHubTriageAction
       security:

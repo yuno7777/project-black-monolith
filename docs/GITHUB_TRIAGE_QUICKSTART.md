@@ -74,6 +74,12 @@ queue and in GitHub. A proposal expires after 15 minutes. Use **Revoke session**
 from a proposal to stop new calls by that workload. See the
 [pilot operations runbook](PILOT_OPERATIONS.md) for recovery.
 
+Use **Ready to review** to surface unexpired proposals from active sessions,
+even when newer completed decisions fill the history. **Needs verification**
+shows uncertain outcomes and dispatches that have waited at least one minute
+for a receipt. Use **All actions** for the full approval history and **Previous
+page** or **Next page** to move through the selected queue.
+
 Select **Download decision evidence** on an approval card to save a JSON
 snapshot for a case handoff. It includes the action digest, issue, workload,
 reviewer, timestamps, GitHub receipt, and any recorded reconciliation outcome.

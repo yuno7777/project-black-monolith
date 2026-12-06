@@ -1,4 +1,5 @@
 import { githubAction, githubConfig, githubWorkload, issueNumber, TriageError, triageResponse } from "@/lib/github-triage";
+import { isGitHubReviewQueue } from "@/lib/github-review-queue";
 import { listActions, proposeAction, triageId } from "@/lib/github-triage-store";
 import { jsonBodyError, readJsonBody } from "@/lib/request-body";
 import { requireOperator } from "@/lib/route-auth";
@@ -11,8 +12,11 @@ export async function GET(req: Request) {
   if (operator instanceof Response) return operator;
   try {
     if (operator.actor === "auth-disabled") throw new TriageError(503, "GitHub triage is unavailable");
-    const before = new URL(req.url).searchParams.get("before");
-    const result = await listActions(operator.tenant_id, before === null ? undefined : triageId(before));
+    const query = new URL(req.url).searchParams;
+    const before = query.get("before");
+    const queue = query.get("queue") ?? "all";
+    if (!isGitHubReviewQueue(queue)) throw new TriageError(422, "invalid GitHub review queue");
+    const result = await listActions(operator.tenant_id, before === null ? undefined : triageId(before), queue);
     return Response.json({ ...result, can_review: operator.role !== "viewer" });
   } catch (error) {
     return triageResponse(error);
