@@ -13,6 +13,7 @@ import {
 import { BenchmarkInputError, normalizeRun } from "../lib/benchmark-store";
 import { decodeIncidentCursor, IncidentInputError } from "../lib/incident-store";
 import { normalizeEvent } from "../lib/event-store";
+import { EventBroker } from "../lib/event-ingest";
 import { authenticateIngest } from "../lib/ingest-auth";
 import { authenticateOperatorToken, operatorCookie } from "../lib/operator-auth";
 import { requireOperator, requireSameOrigin, requestOrigin } from "../lib/route-auth";
@@ -899,6 +900,30 @@ test("external identity metadata requires secure transport", async () => {
   delete process.env.OPERATOR_OIDC_ISSUER;
   delete process.env.OPERATOR_OIDC_AUDIENCE;
   delete process.env.OPERATOR_OIDC_JWKS_URL;
+});
+
+test("the event broker delivers only to the event tenant and exact session", () => {
+  const broker = new EventBroker();
+  const deliveries: string[] = [];
+  const scope = { agentId: "agent-a", sessionId: "session-a" };
+  broker.subscribe("tenant-a", () => deliveries.push("tenant"));
+  const unsubscribe = broker.subscribe("tenant-a", () => deliveries.push("session"), scope);
+  broker.subscribe("tenant-b", () => deliveries.push("other tenant"), scope);
+  const emit = (agent_id: string, session_id: string) =>
+    broker.ingest(normalizeEvent({
+      event_id: randomUUID(), tenant_id: "tenant-a",
+      module: "mcp-shield", event_type: "probe", agent_id, session_id,
+    }));
+
+  emit("agent-a", "session-b");
+  emit("agent-b", "session-a");
+  const matching = emit("agent-a", "session-a");
+  broker.ingest(matching);
+  unsubscribe();
+  broker.subscribe("tenant-a", () => deliveries.push("replacement"), scope);
+  unsubscribe();
+  emit("agent-a", "session-a");
+  assert.deepEqual(deliveries, ["tenant", "tenant", "tenant", "session", "tenant", "replacement"]);
 });
 
 test("event streams release broker subscriptions when readers cancel", async () => {

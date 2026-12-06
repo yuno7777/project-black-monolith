@@ -13,11 +13,28 @@
 import type { MonolithEvent } from "./types";
 
 type Subscriber = (event: MonolithEvent) => void;
+export type EventSessionScope = { agentId: string; sessionId: string };
 
 const MAX_RECENT_EVENT_IDS = 4_096;
 
+function sessionKey(tenantId: string, agentId: string, sessionId: string) {
+  return JSON.stringify([tenantId, agentId, sessionId]);
+}
+
+function notify(subscribers: Set<Subscriber> | undefined, event: MonolithEvent) {
+  if (!subscribers) return;
+  for (const subscriber of subscribers) {
+    try {
+      subscriber(event);
+    } catch {
+      // A broken subscriber must never break ingestion.
+    }
+  }
+}
+
 export class EventBroker {
-  private subscribers = new Map<Subscriber, string>();
+  private tenantSubscribers = new Map<string, Set<Subscriber>>();
+  private sessionSubscribers = new Map<string, Set<Subscriber>>();
   private seenIds = new Set<string>();
   private seenOrder: string[] = [];
 
@@ -46,13 +63,9 @@ export class EventBroker {
       return event;
     }
 
-    for (const [sub, tenantId] of this.subscribers) {
-      if (tenantId !== event.tenant_id) continue;
-      try {
-        sub(event);
-      } catch {
-        // A broken subscriber must never break ingestion.
-      }
+    notify(this.tenantSubscribers.get(event.tenant_id), event);
+    if (this.sessionSubscribers.size && event.agent_id && event.session_id) {
+      notify(this.sessionSubscribers.get(sessionKey(event.tenant_id, event.agent_id, event.session_id)), event);
     }
     return event;
   }
@@ -62,9 +75,15 @@ export class EventBroker {
     return items.map((item) => this.ingest(item));
   }
 
-  subscribe(tenantId: string, sub: Subscriber): () => void {
-    this.subscribers.set(sub, tenantId);
-    return () => this.subscribers.delete(sub);
+  subscribe(tenantId: string, sub: Subscriber, scope?: EventSessionScope): () => void {
+    const key = scope ? sessionKey(tenantId, scope.agentId, scope.sessionId) : tenantId;
+    const index = scope ? this.sessionSubscribers : this.tenantSubscribers;
+    const subscribers = index.get(key) ?? new Set<Subscriber>();
+    subscribers.add(sub);
+    index.set(key, subscribers);
+    return () => {
+      if (subscribers.delete(sub) && !subscribers.size) index.delete(key);
+    };
   }
 }
 

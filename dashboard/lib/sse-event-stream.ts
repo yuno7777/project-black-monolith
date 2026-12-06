@@ -1,9 +1,9 @@
-import { getBroker } from "@/lib/event-ingest";
+import { getBroker, type EventSessionScope } from "@/lib/event-ingest";
 import { listRecentEvents } from "@/lib/event-store";
 import type { MonolithEvent } from "@/lib/types";
 
 interface EventBrokerLike {
-  subscribe(tenantId: string, subscriber: (event: MonolithEvent) => void): () => void;
+  subscribe(tenantId: string, subscriber: (event: MonolithEvent) => void, scope?: EventSessionScope): () => void;
 }
 
 export const MAX_REPLAY_BUFFERED_EVENTS = 2_048;
@@ -14,7 +14,7 @@ export function createEventStream(
   broker: EventBrokerLike = getBroker(),
   loadHistory: (tenantId: string, afterEventId?: string) => Promise<MonolithEvent[]> =
     (id, cursor) => listRecentEvents(id, 500, cursor),
-  scope?: { agentId: string; sessionId: string },
+  scope?: EventSessionScope,
 ): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
   let cleanup: (closeController?: boolean) => void = () => {};
@@ -91,7 +91,7 @@ export function createEventStream(
           send(event);
         }
       };
-      unsubscribe = broker.subscribe(tenantId, sendLive);
+      unsubscribe = broker.subscribe(tenantId, sendLive, scope);
       keepAlive = setInterval(() => safeEnqueue(`: keep-alive\n\n`), 15000);
       req.signal.addEventListener("abort", abort, { once: true });
       if (req.signal.aborted) {
