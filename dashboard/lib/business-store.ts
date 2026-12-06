@@ -12,6 +12,11 @@ import { lockSession, sessionRevokedIn } from "@/lib/incident-store";
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+const EFFECTIVE_STATUS = `case
+  when status='pending' and expires_at<=now() then 'expired'
+  when status='dispatching' and reviewed_at<now()-interval '1 minute' then 'uncertain'
+  else status end`;
+const CASE_EVIDENCE_LIMIT = 250;
 type Status = "pending" | "dispatching" | "denied" | "changes_requested" | "succeeded" |
   "failed" | "uncertain" | "expired" | "stale" | "revoked";
 
@@ -370,10 +375,45 @@ export async function reviewBusinessAction(tenant: string, actor: string, teams:
 
 export type BusinessCase = {
   case_id: string; template_id: BusinessTemplateId; assignee: string | null;
-  pending: number; uncertain: number; can_claim: boolean; recipient: string | null;
+  pending: number; pending_teams: string[]; uncertain: number; can_claim: boolean; recipient: string | null;
 };
 
-const caseFilters = ["all", "unassigned", "mine", "needs_review", "uncertain"];
+type CaseEvidenceRows = Pick<BusinessCase, "case_id" | "template_id" | "assignee"> & {
+  decisions: Array<Omit<BusinessDecision, "action" | "reason"> & { kind: BusinessActionKind; recorded_status: Status }>;
+  activity: Array<Omit<Activity, "note">>;
+};
+
+export function readCaseEvidence(tenant: string, caseId: string) {
+  if (!ID.test(caseId)) throw new TriageError(422, "invalid case identifier");
+  return withTenantDb(tenant, async (db) => {
+    const { rows: [row] } = await db.query<CaseEvidenceRows>(`select c.case_id, c.template_id, c.assignee,
+        (select coalesce(jsonb_agg(to_jsonb(decision) order by decision.created_at desc, decision.id desc), '[]')
+           from (select id, case_id, template_id, agent_id, session_id, action->>'kind' as kind,
+                         digest, reviewer_team, status as recorded_status, ${EFFECTIVE_STATUS} as status,
+                         reviewer, reference, created_at, expires_at, reviewed_at
+                    from monolith.business_decisions
+                   where tenant_id=c.tenant_id and case_id=c.case_id
+                   order by created_at desc,id desc limit $3) decision) as decisions,
+        (select coalesce(jsonb_agg(to_jsonb(entry) order by entry.created_at desc, entry.id desc), '[]')
+           from (select a.id, a.decision_id, a.actor, a.event, a.created_at
+                    from monolith.business_activity a join monolith.business_decisions d
+                      on d.tenant_id=a.tenant_id and d.id=a.decision_id
+                   where d.tenant_id=c.tenant_id and d.case_id=c.case_id
+                   order by a.created_at desc,a.id desc limit $3) entry) as activity
+      from monolith.business_cases c where c.tenant_id=$1 and c.case_id=$2`,
+    [tenant, caseId, CASE_EVIDENCE_LIMIT + 1]);
+    if (!row) throw new TriageError(404, "case not found");
+    const { decisions, activity, ...businessCase } = row;
+    return {
+      case: { tenant_id: tenant, ...businessCase },
+      decisions: decisions.slice(0, CASE_EVIDENCE_LIMIT),
+      activity: activity.slice(0, CASE_EVIDENCE_LIMIT),
+      truncated: { decisions: decisions.length > CASE_EVIDENCE_LIMIT, activity: activity.length > CASE_EVIDENCE_LIMIT },
+    };
+  });
+}
+
+const caseFilters = ["all", "unassigned", "mine", "needs_review", "my_review", "uncertain"];
 
 export function businessCases(tenant: string, actor: string, teams: string[], filter: string, search: string, after?: string) {
   if (!caseFilters.includes(filter) || search.length > 128 || search.includes("\0") || (after !== undefined && !ID.test(after))) {
@@ -381,10 +421,12 @@ export function businessCases(tenant: string, actor: string, teams: string[], fi
   }
   return withTenantDb(tenant, async db => {
     const { rows } = await db.query<BusinessCase>(`select c.case_id,c.template_id,c.assignee,
-        counts.pending,counts.uncertain,counts.can_claim,latest.recipient
+        counts.pending,counts.pending_teams,counts.uncertain,counts.can_claim,latest.recipient
       from monolith.business_cases c
       cross join lateral (
         select count(*) filter(where status='pending' and expires_at>now())::integer as pending,
+          coalesce(array_agg(distinct reviewer_team order by reviewer_team)
+            filter(where status='pending' and expires_at>now()),'{}'::text[]) as pending_teams,
           count(*) filter(where status='uncertain' or
             (status='dispatching' and reviewed_at<now()-interval '1 minute'))::integer as uncertain,
           coalesce(bool_or(reviewer_team=any($3::text[])),false) as can_claim
@@ -399,6 +441,7 @@ export function businessCases(tenant: string, actor: string, teams: string[], fi
         and ($5='' or strpos(lower(c.case_id),lower($5))>0 or strpos(lower(latest.recipient),lower($5))>0)
         and case $4 when 'all' then true when 'unassigned' then c.assignee is null
           when 'mine' then c.assignee=$2 when 'needs_review' then counts.pending>0
+          when 'my_review' then counts.pending_teams && $3::text[]
           when 'uncertain' then counts.uncertain>0 end
       order by c.case_id limit 26`, [tenant,actor,teams,filter,search,after ?? null]);
     return { cases: rows.slice(0, 25), next: rows.length > 25 ? rows[24].case_id : null };
@@ -448,10 +491,7 @@ export function businessWorkspace(tenant: string, page: WorkspacePage = {}) {
       from monolith.business_agents a where tenant_id=$1 order by agent_id`, [tenant]);
     const policy = await currentPolicy(db, tenant);
     const decisions = await db.query<BusinessDecision & {effective_status: Status}>(`select d.*,s.effective_status
-      from monolith.business_decisions d cross join lateral (select case
-        when status='pending' and expires_at<=now() then 'expired'
-        when status='dispatching' and reviewed_at<now()-interval '1 minute' then 'uncertain'
-        else status end as effective_status) s
+      from monolith.business_decisions d cross join lateral (select ${EFFECTIVE_STATUS} as effective_status) s
       where d.tenant_id=$1 and ($2::uuid is null or (d.created_at,d.id)<(
         select created_at,id from monolith.business_decisions where tenant_id=$1 and id=$2))
         and ($3::text is null or effective_status=$3 or ($3='needs_review' and effective_status in ('pending','uncertain')))

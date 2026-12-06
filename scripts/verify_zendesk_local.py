@@ -26,6 +26,7 @@ def exercise(env, logs, port):
     analyst = secrets.token_urlsafe(32)
     outsider = secrets.token_urlsafe(32)
     peer = secrets.token_urlsafe(32)
+    viewer = secrets.token_urlsafe(32)
     operator_headers = {"Authorization": "Bearer " + operator}
     provider = ZendeskFixture()
     zendesk = Zendesk("pilot-sandbox", "zendesk-token-for-testing", {TICKET})
@@ -45,6 +46,7 @@ def exercise(env, logs, port):
                     "reviewer": {"token": operator, "role": "admin", "tenant_id": tenant},
                     "finance": {"token": analyst, "role": "analyst", "tenant_id": tenant},
                     "peer": {"token": peer, "role": "analyst", "tenant_id": tenant},
+                    "viewer": {"token": viewer, "role": "viewer", "tenant_id": tenant},
                     "outsider": {"token": outsider, "role": "analyst", "tenant_id": tenant + "-other"},
                 }),
                 "MONOLITH_WORKLOAD_GRANTS_JSON": json.dumps([{
@@ -66,7 +68,7 @@ def exercise(env, logs, port):
             wait_health(base + "/api/ingest", process)
             run_workflow(base + "/api/business", agent, token, operator_headers, ledger, provider, logs,
                          analyst={"Authorization": "Bearer " + analyst}, outsider={"Authorization": "Bearer " + outsider},
-                         peer={"Authorization": "Bearer " + peer})
+                         peer={"Authorization": "Bearer " + peer}, viewer={"Authorization": "Bearer " + viewer})
         finally:
             runner.close()
             server.shutdown()
@@ -74,7 +76,7 @@ def exercise(env, logs, port):
     print("Verified Zendesk setup, exact reply and status change, denial, replay refusal and dashboard recovery against the local API fixture.")
 
 
-def run_workflow(api, agent, token, operator, ledger, provider, logs, *, analyst, outsider, peer):
+def run_workflow(api, agent, token, operator, ledger, provider, logs, *, analyst, outsider, peer, viewer):
     setup = {"operation": "check", "ticket": str(TICKET)}
     request(api + "/zendesk", analyst, expected=403, payload=setup)
     request(api + "/zendesk", operator, expected=422, payload={**setup, "ticket": "43"})
@@ -178,6 +180,11 @@ def run_workflow(api, agent, token, operator, ledger, provider, logs, *, analyst
     assignment = {"caseId": case_id, "operation": "claim"}
     queue = request(api + "/cases?filter=unassigned&search=zendesk-pilot", operator)
     require(len(queue["cases"]) == 1 and queue["cases"][0]["pending"] == 2, "Related drafts did not share one case.")
+    my_review = api + "/cases?filter=my_review&search=zendesk-pilot"
+    matched = request(my_review, peer)["cases"]
+    require(len(matched) == 1 and matched[0]["case_id"] == case_id and matched[0]["pending_teams"] == ["support"]
+            and not request(my_review, analyst)["cases"] and not request(my_review, viewer)["cases"]
+            and not request(my_review, outsider)["cases"], "Review routing included an unauthorized or unmatched team.")
     request(api + "/cases", analyst, expected=403, payload=assignment)
     request(api + "/cases", outsider, expected=404, payload=assignment)
     require(not request(api + "/cases", outsider)["cases"], "A different tenant can see the case queue.")
@@ -329,3 +336,23 @@ def run_workflow(api, agent, token, operator, ledger, provider, logs, *, analyst
             and status_report["decisions"]["status-denied"]["reference"] is None
             and provider.status == "open" and len(provider.writes) == 5,
             "Acceptance did not prove one approved reply and status change and zero denied writes.")
+
+    case_export = api + "/cases/evidence?caseId=" + case_id
+    provider_activity = (len(provider.reads), len(provider.writes))
+    request(case_export, {}, expected=401)
+    request(case_export, outsider, expected=404)
+    request(api + "/cases/evidence?caseId=bad%20id", viewer, expected=422)
+    evidence = request(case_export, viewer)
+    decisions = {row["id"]: row for row in evidence["decisions"]}
+    confirmed = decisions[status_state["decisions"]["status-approved"]["id"]]
+    require(evidence["schema"] == "project-black-monolith/business-case-evidence@1"
+            and evidence["exported_by"] == "viewer" and evidence["case"]["case_id"] == case_id
+            and len(decisions) == 6 and evidence["truncated"] == {"decisions": False, "activity": False}
+            and confirmed["kind"] == "zendesk_status" and confirmed["status"] == "succeeded"
+            and confirmed["reference"] == "zendesk-ticket-42-status-audit-55", "The case evidence did not capture the receipt.")
+    require(evidence["activity"] and all(row["decision_id"] in decisions and "note" not in row for row in evidence["activity"])
+            and all("action" not in row and "reason" not in row for row in decisions.values())
+            and status_state["marker"] not in json.dumps(evidence), "Case export exposed proposals, notes, or a different case.")
+    require((len(provider.reads), len(provider.writes)) == provider_activity and not request(my_review, peer)["cases"],
+            "Evidence contacted Zendesk or completed decisions appeared in the team queue.")
+    print("Verified team-scoped pending cases and read-only, tenant-scoped case evidence with Zendesk receipts.")

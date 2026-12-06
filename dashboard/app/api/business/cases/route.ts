@@ -11,7 +11,7 @@ export async function GET(req: Request) {
     const operator = await businessOperator(req, "viewer");
     if (operator instanceof Response) return operator;
     const { actor, tenant_id: tenant } = operator;
-    const teams = reviewerTeams(tenant, actor);
+    const teams = operator.role === "viewer" ? [] : reviewerTeams(tenant, actor);
     const query = new URL(req.url).searchParams;
     return Response.json(await businessCases(tenant, actor, teams, query.get("filter") ?? "all",
       query.get("search")?.trim() ?? "", query.get("after") ?? undefined), {

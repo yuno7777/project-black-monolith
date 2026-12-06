@@ -45,7 +45,12 @@ function CaseHistory({ caseId, operator, revision, busy, save, close }: {
   return <>
     <div className="biz-heading">
       <h2 className="biz-case-id">Case {caseId}</h2>
-      <button className="ghost-btn" onClick={close}>Back to cases</button>
+      <div className="biz-buttons">
+        <a className="ghost-btn" download href={`/api/business/cases/evidence?${new URLSearchParams({ caseId })}`}>
+          Download case evidence
+        </a>
+        <button className="ghost-btn" onClick={close}>Back to cases</button>
+      </div>
     </div>
     {!result && <p role="status">Loading decision history…</p>}
     {result?.error && <p role="alert" className="ops-error">{result.error}</p>}
@@ -97,6 +102,7 @@ export function CaseInbox({ operator, revision, busy, save }: {
         <option value="unassigned">Unassigned</option>
         <option value="mine">Assigned to me</option>
         <option value="needs_review">Awaiting review</option>
+        {operator.role !== "viewer" && <option value="my_review">Awaiting my team&apos;s review</option>}
         <option value="uncertain">Uncertain outcome</option>
       </select></label>
       <label>Find a case<input name="search" type="search" maxLength={128} placeholder="Case ID or latest ticket" /></label>
@@ -115,6 +121,7 @@ export function CaseInbox({ operator, revision, busy, save }: {
           <span className="ops-state">{item.assignee ? `Assigned to ${item.assignee}` : "Unassigned"}</span>
         </div>
         <p>{BUSINESS_TEMPLATES.find((template) => template.id === item.template_id)?.name} · {item.pending} awaiting review · {item.uncertain} uncertain</p>
+        {item.pending_teams.length > 0 && <p>Review teams · {item.pending_teams.join(", ")}</p>}
         <div className="biz-buttons">
           <button className="ghost-btn" onClick={() => setSelected(item.case_id)}>View decisions</button>
           {source && <a className="ghost-btn" href={source} target="_blank" rel="noreferrer">Open latest Zendesk ticket</a>}

@@ -338,6 +338,51 @@ paths:
       responses:
         "200": { description: Read-only comparison or newly published policy. }
         "409": { description: The active revision changed after preview. }
+  /api/business/cases/evidence:
+    get:
+      operationId: downloadBusinessCaseEvidence
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: caseId
+          in: query
+          required: true
+          schema: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }
+      responses:
+        "200":
+          description: JSON attachment with case metadata, up to 250 decisions and 250 activity entries, and truncation flags. The snapshot excludes draft content and free-text notes.
+          headers:
+            Content-Disposition:
+              schema: { type: string }
+            Cache-Control:
+              schema: { type: string, const: "private, no-store" }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [schema, exported_at, exported_by, case, decisions, activity, truncated]
+                properties:
+                  schema: { const: "project-black-monolith/business-case-evidence@1" }
+                  exported_at: { type: string, format: date-time }
+                  exported_by: { type: string }
+                  case:
+                    type: object
+                    required: [tenant_id, case_id, template_id, assignee]
+                    properties:
+                      tenant_id: { type: string }
+                      case_id: { type: string }
+                      template_id: { type: string }
+                      assignee: { type: [string, "null"] }
+                  decisions: { type: array, maxItems: 250, items: { type: object } }
+                  activity: { type: array, maxItems: 250, items: { type: object } }
+                  truncated:
+                    type: object
+                    required: [decisions, activity]
+                    properties:
+                      decisions: { type: boolean }
+                      activity: { type: boolean }
+        "404": { description: The tenant has no case with this ID. }
+        "422": { description: A case ID is missing or invalid. }
   /api/onboarding/session:
     get:
       operationId: verifyOnboardingSession

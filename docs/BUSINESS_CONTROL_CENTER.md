@@ -202,6 +202,16 @@ or uncertain outcomes. **View decisions** opens the case's proposals and
 recent activity, including change requests and ownership changes. A new
 proposal with the same case ID appears in that history.
 
+Use **Awaiting my team's review** to find cases with a pending approval for
+one of your assigned review teams. Case cards show the teams needed for
+pending decisions.
+
+From case history, select **Download case evidence** to save the case owner,
+decision digests, review outcomes, provider receipts, and recent activity.
+Signed-in viewers can download cases in their own tenant. The JSON omits
+draft content and free-text notes. It includes up to 250 decisions and 250
+activity entries, newest first, with a truncation flag for each list.
+
 An eligible reviewer can claim an unassigned case. The owner or a workspace
 admin can release it for another reviewer. Each approval requires membership
 in that decision's assigned reviewer team and confirmation of its exact
