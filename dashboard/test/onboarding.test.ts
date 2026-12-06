@@ -13,6 +13,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { GET as onboardingGet, POST as onboardingPost } from "../app/api/onboarding/route";
+import { GET as setupSessionGet } from "../app/api/onboarding/session/route";
 import { GET as sessionsGet } from "../app/api/sessions/route";
 import { clearMemoryEvents, normalizeEvent, persistEvents } from "../lib/event-store";
 
@@ -91,6 +92,7 @@ test("the onboarding routes refuse an unauthenticated caller", async () => {
 
     const sessions = await sessionsGet(new Request("http://localhost/api/sessions"));
     assert.equal(sessions.status, 401);
+    assert.equal((await setupSessionGet(new Request("http://localhost/api/onboarding/session"))).status, 401);
 
     const write = await onboardingPost(
       new Request("http://localhost/api/onboarding", {
@@ -100,6 +102,68 @@ test("the onboarding routes refuse an unauthenticated caller", async () => {
       }),
     );
     assert.equal(write.status, 401);
+  });
+});
+
+test("session verification uses exact agent, session and tenant and excludes startup and errors", async () => {
+  await withEnv(operators(), async () => {
+    clearMemoryEvents();
+    const base = "http://localhost/api/onboarding/session";
+    const session = "setup-run";
+    const url = `${base}?agent_id=support&session_id=${session}`;
+    assert.equal((await setupSessionGet(asOperator(VIEWER_TOKEN, base))).status, 422);
+    assert.equal((await setupSessionGet(asOperator(VIEWER_TOKEN, `${base}?agent_id=support&session_id=bad%20id`))).status, 422);
+    const event = (module: string, eventType: string, fields: Record<string, unknown> = {}) => normalizeEvent({
+      event_id: randomUUID(), timestamp_ms: Date.now(), module, event_type: eventType, severity: "info",
+      tenant_id: "tenant-a", agent_id: "support", session_id: session, ...fields,
+    });
+    try {
+      await persistEvents([
+        event("trace-audit", "service_start"),
+        event("trace-audit", "upstream_stream_error"),
+        event("mcp-shield", "baseline_registered", { agent_id: "another-agent" }),
+        event("mcp-shield", "baseline_registered", { session_id: "another-session" }),
+        event("vector-anchor", "retrieval"),
+      ]);
+      await persistEvents([event("mcp-shield", "baseline_registered", { tenant_id: "tenant-b" })]);
+      const tracked = await setupSessionGet(asOperator(VIEWER_TOKEN, url));
+      assert.equal(tracked.status, 200);
+      assert.equal(tracked.headers.get("cache-control"), "private, no-store");
+      assert.deepEqual(await tracked.json(), {
+        agent_id: "support",
+        session_id: session,
+        modules: [
+          { module: "mcp-shield", events: 0, protected_events: 0 },
+          { module: "vector-anchor", events: 1, protected_events: 1 },
+          { module: "trace-audit", events: 2, protected_events: 0 },
+        ],
+      });
+      await persistEvents([event("trace-audit", "generation_completed")]);
+      const updated = await (await setupSessionGet(asOperator(VIEWER_TOKEN, url))).json();
+      assert.equal(updated.modules.find((layer: { module: string }) => layer.module === "trace-audit").protected_events, 1);
+    } finally {
+      clearMemoryEvents();
+    }
+  });
+});
+
+test("dashboard readiness treats stdio MCP as a host check", async () => {
+  await withEnv({ ...operators(), TRACE_AUDIT_INTERNAL_URL: "http://127.0.0.1:8312", MCP_SHIELD_INTERNAL_URL: undefined }, async () => {
+    await withStubbedFetch(() => Response.json({ status: "ok" }), async () => {
+      const body = await (await onboardingGet(asOperator(VIEWER_TOKEN))).json();
+      assert.equal(body.stack.reachable, true);
+      assert.equal(body.steps[0].state, "ready");
+      assert.match(body.steps[0].detail, /VectorAnchor, TraceAudit/);
+    });
+    await withStubbedFetch((url) => new URL(url).port === "8312"
+      ? Response.json({ error: "fixture unavailable" }, { status: 503 })
+      : Response.json({ status: "ok" }), async () => {
+      const body = await (await onboardingGet(asOperator(VIEWER_TOKEN))).json();
+      assert.equal(body.stack.reachable, false);
+      assert.equal(body.steps[0].state, "blocked");
+      assert.match(body.steps[0].detail, /TraceAudit.*HTTP 503/);
+      assert.equal(body.steps[0].action.label, "./monolith doctor");
+    });
   });
 });
 

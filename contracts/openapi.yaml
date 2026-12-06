@@ -338,6 +338,41 @@ paths:
       responses:
         "200": { description: Read-only comparison or newly published policy. }
         "409": { description: The active revision changed after preview. }
+  /api/onboarding/session:
+    get:
+      operationId: verifyOnboardingSession
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: agent_id
+          in: query
+          required: true
+          schema: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }
+        - name: session_id
+          in: query
+          required: true
+          schema: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }
+      responses:
+        "200":
+          description: Counts for the exact agent and session in the signed-in operator's tenant.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [agent_id, session_id, modules]
+                properties:
+                  agent_id: { type: string }
+                  session_id: { type: string }
+                  modules:
+                    type: array
+                    items:
+                      type: object
+                      required: [module, events, protected_events]
+                      properties:
+                        module: { type: string, enum: [mcp-shield, vector-anchor, trace-audit] }
+                        events: { type: integer, minimum: 0 }
+                        protected_events: { type: integer, minimum: 0 }
+        "422": { description: An agent or session ID is missing or invalid. }
   /api/github/triage:
     get:
       operationId: listGitHubTriageActions

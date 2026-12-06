@@ -4,7 +4,8 @@ import { isBearerToken } from "@/lib/credentials";
 import { withTenantDb } from "@/lib/db";
 import { getMemoryEventsForTenant } from "@/lib/event-store";
 import { moduleAdminUrl, probeModuleRuntimes } from "@/lib/operations-store";
-import { KNOWN_MODULES, type ModuleName, type Severity } from "@/lib/types";
+import { investigationForSession } from "@/lib/session-links";
+import { KNOWN_MODULES, MODULE_LABELS, type ModuleName, type Severity } from "@/lib/types";
 
 /**
  * The read side of "is this stack ready for my agent?".
@@ -213,7 +214,7 @@ export async function resetVectorDetection(): Promise<void> {
  * build it where the agent actually runs.
  */
 export function locateShieldBinary(): ShieldBinaryState {
-  const hint = "cd mcp-shield && cargo build --release";
+  const hint = "cargo build --locked --release --manifest-path mcp-shield/Cargo.toml";
   const explicit = process.env.MONOLITH_MCP_SHIELD_BIN;
   if (explicit) {
     // The path comes from the environment, so the bundler cannot know what it
@@ -331,28 +332,31 @@ export async function listRecentSessions(
   });
 }
 
+function stackStep(modules: OnboardingState["stack"]["modules"]): OnboardingStep {
+  // An unconfigured MCP health URL is normal for the host's stdio launcher.
+  const missing = modules.filter((module) => !module.configured && module.module !== "mcp-shield");
+  const failed = modules.filter((module) => module.configured && !module.reachable);
+  const label = (name: string) => MODULE_LABELS[name] ?? name;
+  const problems = [
+    ...missing.map((module) => `${label(module.module)} connection is missing.`),
+    ...failed.map((module) => `${label(module.module)} did not respond successfully${module.status ? ` (HTTP ${module.status})` : ""}.`),
+  ];
+  return {
+    id: "stack",
+    label: "Service readiness",
+    state: failed.length ? "blocked" : missing.length ? "todo" : "ready",
+    detail: problems.join(" ") || `${modules.filter((module) => module.configured).map((module) => label(module.module)).join(", ")} responded successfully.`,
+    action: problems.length ? { kind: "command", label: "./monolith doctor" } : undefined,
+  };
+}
+
 function buildSteps(
-  modules: OnboardingState["stack"]["modules"],
+  readiness: OnboardingStep,
   corpus: CorpusState,
   shield: ShieldBinaryState,
   sessions: RecentSession[],
 ): OnboardingStep[] {
-  const steps: OnboardingStep[] = [];
-
-  const unreachable = modules.filter((m) => !m.reachable).map((m) => m.module);
-  steps.push({
-    id: "stack",
-    label: "The stack is running",
-    state: unreachable.length === 0 ? "ready" : "blocked",
-    detail:
-      unreachable.length === 0
-        ? `All ${modules.length} layers are answering.`
-        : `Not answering: ${unreachable.join(", ")}.`,
-    action:
-      unreachable.length === 0
-        ? undefined
-        : { kind: "command", label: "docker compose up -d --build --wait" },
-  });
+  const steps = [readiness];
 
   if (!corpus.configured) {
     steps.push({
@@ -416,20 +420,20 @@ function buildSteps(
   const newest = sessions[0];
   steps.push({
     id: "agent",
-    label: "Your agent is connected",
+    label: "Recent session activity",
     state: newest ? "ready" : "todo",
     detail: newest
       ? `Session ${newest.session_id} filed ${newest.events} event${newest.events === 1 ? "" : "s"}.`
       : "No session has been filed yet.",
     action: newest
-      ? { kind: "link", label: "Open the session", payload: `/investigate?session=${encodeURIComponent(newest.session_id)}` }
-      : { kind: "command", label: "python scripts/monolith_wrap.py --claude" },
+      ? { kind: "link", label: "Open the session", payload: investigationForSession(newest.session_id, newest.agent_id) }
+      : { kind: "command", label: "./monolith wrap --claude" },
   });
 
   const reporting = newest ? KNOWN_MODULES.filter((m) => newest.modules.includes(m)) : [];
   steps.push({
     id: "layers",
-    label: "All three layers are reporting",
+    label: "Latest session coverage",
     state: reporting.length === KNOWN_MODULES.length ? "ready" : "todo",
     detail:
       reporting.length === KNOWN_MODULES.length
@@ -456,16 +460,17 @@ export async function readOnboardingState(tenantId: string): Promise<OnboardingS
     status: runtime.status,
   }));
   const shield = locateShieldBinary();
+  const readiness = stackStep(modules);
   return {
     generated_at_ms: Date.now(),
     tenant_id: tenantId,
     stack: {
       modules,
-      reachable: modules.length > 0 && modules.every((m) => m.reachable),
+      reachable: readiness.state === "ready",
     },
     corpus,
     shield_binary: shield,
     sessions,
-    steps: buildSteps(modules, corpus, shield, sessions),
+    steps: buildSteps(readiness, corpus, shield, sessions),
   };
 }

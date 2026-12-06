@@ -6,10 +6,12 @@ import { Rail } from "../components/Sidebar";
 import ThemeToggle from "../components/ThemeToggle";
 import SourcePermissions from "./SourcePermissions";
 import GitHubWorkflowPolicy from "./GitHubWorkflowPolicy";
+import FirstSession from "./FirstSession";
 import "./workflow-policies.css";
 import OperatorBadge from "../components/OperatorBadge";
 import { IconCheck, IconPlug, ModuleGlyph } from "../components/Icons";
 import { MODULE_LABELS } from "@/lib/types";
+import { investigationForSession } from "@/lib/session-links";
 
 type StepState = "ready" | "todo" | "blocked" | "unknown";
 
@@ -43,8 +45,6 @@ type State = {
   sessions: Session[];
   steps: Step[];
 };
-
-const START_COMMAND = "python scripts/monolith_wrap.py --claude";
 
 /**
  * The prompts an operator types into their own agent, one per layer.
@@ -212,7 +212,7 @@ export default function OnboardingClient() {
               {loading ? (
                 <div className="ops-empty">Checking the stack…</div>
               ) : (
-                (data?.steps ?? []).map((step, index) => (
+                (data?.steps ?? []).filter((step) => step.id !== "agent" && step.id !== "layers").map((step, index) => (
                   <article className={`onb-step onb-${step.state}`} key={step.id}>
                     <span className="onb-step-n num">{index + 1}</span>
                     <div className="onb-step-main">
@@ -263,31 +263,7 @@ export default function OnboardingClient() {
               )}
             </section>
 
-            <section className="card onb-card">
-              <div className="card-head">
-                <div>
-                  <span className="card-title">Start your agent</span>
-                  <div className="card-meta">from the repository root</div>
-                </div>
-              </div>
-              <div className="onb-cmd-row">
-                <code className="onb-cmd">{START_COMMAND}</code>
-                <button
-                  className="iconbtn"
-                  onClick={() => void copy(START_COMMAND, "start")}
-                  title="Copy"
-                  aria-label="Copy the start command"
-                >
-                  {copied === "start" ? <IconCheck /> : <IconPlug size={15} />}
-                </button>
-              </div>
-              <p className="onb-note">
-                The launcher reads the repository&apos;s own <code>.env</code>, so this command
-                carries no secret and there is nothing for you to paste in. Your agent&apos;s
-                own credential is forwarded upstream untouched — the gateway holds no key of
-                its own.
-              </p>
-            </section>
+            <FirstSession copy={copy} copied={copied} />
 
             <section className="card onb-card">
               <div className="card-head">
@@ -344,7 +320,7 @@ export default function OnboardingClient() {
                       </div>
                       <Link
                         className="onb-link"
-                        href={`/investigate?session=${encodeURIComponent(session.session_id)}`}
+                        href={investigationForSession(session.session_id, session.agent_id)}
                       >
                         Open →
                       </Link>

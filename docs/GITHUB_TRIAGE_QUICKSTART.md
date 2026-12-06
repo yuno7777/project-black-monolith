@@ -24,11 +24,13 @@ docker compose up -d --build --wait
 .venv/bin/python scripts/run_gateway_demo.py
 ```
 
-Sign in to the local dashboard with the generated operator credential and
-look up the printed session ID in **Investigate**. Confirm the reason for the
-redaction and open the session timeline to see the MCP-Shield, TraceAudit,
-and VectorAnchor events. Follow the [launcher guide](../README.md#put-your-own-agent-behind-it)
-to wrap your own agent with the same gateway.
+Sign in to the local dashboard with the generated operator credential. Open
+**Connect your agent**, enter `demo-agent` and the printed session ID, and
+select **Track session**. Check the protected event counts for MCP-Shield,
+TraceAudit, and VectorAnchor. Select **Open session timeline** to see the
+redaction and the rest of that agent's events. For your own agent, enter its
+ID and leave the session ID blank to generate one for the launcher command.
+Use the launcher guide to wrap another client. [Launcher guide](../README.md#put-your-own-agent-behind-it)
 
 ## Set up a test repository
 

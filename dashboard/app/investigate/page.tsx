@@ -11,6 +11,7 @@ import OperatorBadge from "../components/OperatorBadge";
 import { ModuleGlyph, SevIcon, IconSearch, IconUser, IconLedger } from "../components/Icons";
 
 type StatusTab = IncidentStatus | "open" | "all";
+type SessionFilter = { session: string; agent: string | null };
 
 const STATUS_TABS: { key: StatusTab; label: string }[] = [
   { key: "open", label: "Open" },
@@ -42,20 +43,20 @@ function ago(ms: number): string {
   return `${Math.floor(s / 86400)}d ago`;
 }
 
-function InvestigateConsole() {
-  // Arriving from a feed row: /investigate?event=<id>. The default filters
-  // (open, last 24h) would hide a resolved or older event and the panel would
-  // silently never open, so a deep link widens them to "all".
-  const deepLinkId = useSearchParams().get("event");
-
+function InvestigateConsole({ deepLinkId, initialSession }: {
+  deepLinkId: string | null;
+  initialSession: SessionFilter | null;
+}) {
+  // Deep links include older and resolved events in their selected scope.
+  const openedFromLink = Boolean(deepLinkId || initialSession);
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [counts, setCounts] = useState<Record<string, number>>({});
-  const [status, setStatus] = useState<StatusTab>(deepLinkId ? "all" : "open");
+  const [status, setStatus] = useState<StatusTab>(openedFromLink ? "all" : "open");
   const [severity, setSeverity] = useState<Severity | "all">("all");
   const [module, setModule] = useState<string | null>(null);
-  const [windowKey, setWindowKey] = useState(deepLinkId ? "all" : "24h");
+  const [windowKey, setWindowKey] = useState(openedFromLink ? "all" : "24h");
   const [query, setQuery] = useState("");
-  const [sessionFilter, setSessionFilter] = useState<{ session: string; agent: string } | null>(null);
+  const [sessionFilter, setSessionFilter] = useState<SessionFilter | null>(initialSession);
   const [selectedId, setSelectedId] = useState<string | null>(deepLinkId);
   const [canTriage, setCanTriage] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -80,7 +81,7 @@ function InvestigateConsole() {
     if (debouncedQuery) params.set("q", debouncedQuery);
     if (sessionFilter) {
       params.set("session", sessionFilter.session);
-      params.set("agent", sessionFilter.agent);
+      if (sessionFilter.agent) params.set("agent", sessionFilter.agent);
     }
     const win = WINDOWS.find((w) => w.key === windowKey);
     if (win?.ms) params.set("since_ms", String(Date.now() - win.ms));
@@ -110,6 +111,7 @@ function InvestigateConsole() {
 
   const loadMore = useCallback(async () => {
     if (!nextCursor || loadingMore) return;
+    const seq = requestSeq.current;
     setLoadingMore(true);
     const params = buildParams();
     params.set("cursor", nextCursor);
@@ -117,6 +119,7 @@ function InvestigateConsole() {
       const res = await fetch(`/api/incidents?${params}`);
       if (!res.ok) throw new Error((await res.json()).error ?? "request failed");
       const data = await res.json();
+      if (seq !== requestSeq.current) return;
       setIncidents((current) => {
         const known = new Set(current.map((incident) => incident.event_id));
         return [
@@ -128,7 +131,7 @@ function InvestigateConsole() {
       setCounts(data.counts ?? {});
       setError(null);
     } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "could not reach the ledger");
+      if (seq === requestSeq.current) setError(loadError instanceof Error ? loadError.message : "could not reach the ledger");
     } finally {
       setLoadingMore(false);
     }
@@ -257,7 +260,7 @@ function InvestigateConsole() {
                 title="Stop filtering by this agent session"
               >
                 <IconUser size={12} />
-                agent <span className="mono-id">{sessionFilter.agent}</span>
+                {sessionFilter.agent && <>agent <span className="mono-id">{sessionFilter.agent}</span></>}
                 session <span className="mono-id">{sessionFilter.session}</span>
                 <span className="sc-x">clear</span>
               </button>
@@ -395,12 +398,21 @@ function InvestigateConsole() {
   );
 }
 
+function InvestigateEntry() {
+  const params = useSearchParams();
+  const session = params.get("session");
+  const agent = params.get("agent");
+  const event = params.get("event");
+  return <InvestigateConsole key={JSON.stringify([event, session, agent])} deepLinkId={event}
+    initialSession={session ? { session, agent } : null} />;
+}
+
 // useSearchParams needs a Suspense boundary above it, otherwise this route
 // opts out of static prerendering at build time.
 export default function InvestigatePage() {
   return (
     <Suspense fallback={null}>
-      <InvestigateConsole />
+      <InvestigateEntry />
     </Suspense>
   );
 }
