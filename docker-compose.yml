@@ -108,7 +108,7 @@ services:
       context: .
       dockerfile: dashboard/Dockerfile
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:${MONOLITH_DASHBOARD_PORT:-3000}:3000"
     environment:
       DATABASE_URL: postgresql://monolith_runtime:${MONOLITH_DATABASE_RUNTIME_PASSWORD:?set MONOLITH_DATABASE_RUNTIME_PASSWORD in .env}@database:5432/postgres
       DATABASE_APP_ROLE: monolith_app
@@ -186,7 +186,7 @@ services:
       context: .
       dockerfile: vector-anchor/Dockerfile
     ports:
-      - "127.0.0.1:8001:8001"
+      - "127.0.0.1:${MONOLITH_VECTOR_ANCHOR_PORT:-8001}:8001"
     environment:
       MONOLITH_DASHBOARD_URL: "http://dashboard:3000/api/ingest"
       MONOLITH_ALLOW_INSECURE_DASHBOARD: "true"
@@ -231,7 +231,7 @@ services:
       context: .
       dockerfile: trace-audit/Dockerfile
     ports:
-      - "127.0.0.1:8002:8002"
+      - "127.0.0.1:${MONOLITH_TRACE_AUDIT_PORT:-8002}:8002"
     environment:
       MONOLITH_DASHBOARD_URL: "http://dashboard:3000/api/ingest"
       MONOLITH_ALLOW_INSECURE_DASHBOARD: "true"

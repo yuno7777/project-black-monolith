@@ -5,6 +5,52 @@ the database and module services private. Serve the dashboard and any remote
 workload connections over HTTPS. Provision separate workload, operator, and
 GitHub credentials through the deployment's secret store.
 
+## Choose a deployment profile
+
+Run `./monolith init` once in the release directory. Put the deployment
+settings in its protected `.env` or inject them through the secret store.
+Add `--check` to validate configuration without starting containers.
+
+| Command | What runs on this host |
+| --- | --- |
+| `./monolith deploy lean` | Dashboard and PostgreSQL. All three protection modules run on infrastructure you already operate. |
+| `./monolith deploy standard` | Dashboard, PostgreSQL, and all three protection modules. Use this for a standalone host. |
+| `./monolith deploy team` | Standard services plus signed critical-event webhook delivery and named operator accounts. |
+
+For lean, set `MCP_SHIELD_INTERNAL_URL`, `VECTOR_ANCHOR_INTERNAL_URL`, and
+`TRACE_AUDIT_INTERNAL_URL` to the private HTTPS service origins. Provision
+matching tenant, admin, and per-module ingest credentials on both sides.
+Configure the remote modules to send events and check revocation against
+the private HTTPS address of this dashboard. Configure agent clients with
+the matching module addresses and workload grants, and run the protected
+session rehearsal before admitting traffic. The gateway still requires
+the protection modules to pass its preflight.
+
+For team, set `OPERATOR_TOKENS_JSON` using the identity guide and give
+each operator an individual credential. Set `MONOLITH_ALERT_WEBHOOK_URL`
+to the HTTPS receiver and install a shared
+`MONOLITH_ALERT_WEBHOOK_SECRET` there. Lean and standard omit webhook
+delivery. The original `docker compose up` command continues to support
+the existing developer stack.
+
+Add `--managed-database` to any profile to use a prepared PostgreSQL 17
+database in place of the local database and bootstrap containers. Provision
+the roles in `supabase/bootstrap/001-runtime-role.sh` before starting.
+Supply `DATABASE_ADMIN_URL` for the migration login and `DATABASE_URL`
+for the restricted runtime login, both on the same direct database endpoint.
+The runtime login must be a member of the `monolith_app` role. Both URLs
+must include `?sslmode=verify-full` and the endpoint's certificate must
+chain to a root trusted by the dashboard image. Use a direct connection
+that supports the migrator's session advisory lock and live notifications.
+
+The default Compose project is `monolith-<profile>`, with
+`-managed` appended for a managed database. Keep the same project for
+updates to that deployment. To change profiles, restore into a separate
+project and follow the recovery checks before moving traffic. Set
+`MONOLITH_DASHBOARD_PORT`, `MONOLITH_VECTOR_ANCHOR_PORT`, and
+`MONOLITH_TRACE_AUDIT_PORT` to unused loopback ports for side-by-side
+verification. Point the test gateway at those same published addresses.
+
 ## Check the pilot before admitting workloads
 
 Record the candidate commit, archive checksum, Compose project, and tenant.

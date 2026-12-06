@@ -7,13 +7,48 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from generate_secrets import SECRET_NAMES, generate
+from monolith import deploy
 from run_local_demo import Runner, check_ports, configure, load_env, wait_health
 
 
 class LocalToolsTests(unittest.TestCase):
+    def test_deploy_profile_target_and_managed_database(self):
+        settings = {
+            "MCP_SHIELD_INTERNAL_URL": "https://shield.example.test",
+            "VECTOR_ANCHOR_INTERNAL_URL": "https://vector.example.test",
+            "TRACE_AUDIT_INTERNAL_URL": "https://trace.example.test",
+            "DATABASE_URL": "postgresql://runtime@database.example.test/ledger?sslmode=verify-full",
+            "DATABASE_ADMIN_URL": "postgresql://migrator@database.example.test/ledger?sslmode=verify-full",
+        }
+        with patch.dict(os.environ, settings, clear=True), patch("monolith.load_dotenv", return_value={}), patch(
+            "monolith.subprocess.run"
+        ) as run:
+            run.return_value.returncode = 0
+            self.assertEqual(deploy("lean", managed=True, check=False), 0)
+        command = run.call_args.args[0]
+        self.assertIn("monolith-lean-managed", command)
+        self.assertTrue(any(arg.endswith("compose.managed-database.yml") for arg in command))
+        self.assertEqual(command[-5:], ["up", "-d", "--build", "--wait", "dashboard"])
+
+    def test_deploy_rejects_managed_database_overrides_and_missing_team_admin(self):
+        settings = {
+            "DATABASE_URL": "postgresql://runtime@database.example.test/ledger?sslmode=verify-full&user=admin",
+            "DATABASE_ADMIN_URL": "postgresql://migrator@database.example.test/ledger?sslmode=verify-full",
+            "OPERATOR_TOKENS_JSON": "{}",
+        }
+        with patch.dict(os.environ, settings, clear=True), patch("monolith.load_dotenv", return_value={}), patch(
+            "monolith.subprocess.run"
+        ) as run:
+            self.assertEqual(deploy("standard", managed=True, check=True), 2)
+            os.environ["DATABASE_URL"] = "postgresql://%6digrator@database.example.test/ledger?sslmode=verify-full"
+            self.assertEqual(deploy("standard", managed=True, check=True), 2)
+            self.assertEqual(deploy("team", managed=False, check=True), 2)
+            run.assert_not_called()
+
     def test_secrets_are_unique_and_existing_file_is_preserved(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / ".env"

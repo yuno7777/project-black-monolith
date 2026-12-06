@@ -1,0 +1,5 @@
+services:
+  dashboard:
+    environment:
+      MONOLITH_ALERT_WEBHOOK_URL: ""
+      MONOLITH_ALERT_WEBHOOK_SECRET: ""
