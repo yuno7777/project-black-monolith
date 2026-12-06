@@ -1,9 +1,8 @@
 import { existsSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
-import { isBearerToken } from "@/lib/credentials";
 import { withTenantDb } from "@/lib/db";
 import { getMemoryEventsForTenant } from "@/lib/event-store";
-import { moduleAdminUrl, probeModuleRuntimes } from "@/lib/operations-store";
+import { discardModuleStats, moduleAdminUrl, probeModuleRuntimes, readModuleStats } from "@/lib/operations-store";
 import { investigationForSession } from "@/lib/session-links";
 import { KNOWN_MODULES, MODULE_LABELS, type ModuleName, type Severity } from "@/lib/types";
 
@@ -105,44 +104,22 @@ export function vectorAnchorUrl(pathname: string): URL | null {
  * the dashboard asks rather than opens its own.
  */
 export async function readCorpusState(): Promise<CorpusState> {
-  const base = process.env.VECTOR_ANCHOR_INTERNAL_URL;
-  if (!base) {
-    return { configured: false, reachable: false, documents: 0, quarantined: 0 };
-  }
-  const target = vectorAnchorUrl("/stats");
-  const token = moduleAdminToken();
-  if (!target || (token && !isBearerToken(token))) {
+  const stats = await readModuleStats(process.env.VECTOR_ANCHOR_INTERNAL_URL, moduleAdminToken());
+  if (!stats.reachable) {
     return {
-      configured: true,
+      configured: stats.configured,
       reachable: false,
       documents: 0,
       quarantined: 0,
-      error: "unsafe configuration",
+      error: stats.status === undefined ? stats.error : `status ${stats.status}`,
     };
   }
   try {
-    const headers: Record<string, string> = {};
-    if (token) headers.authorization = `Bearer ${token}`;
-    const response = await fetch(target, {
-      headers,
-      cache: "no-store",
-      signal: AbortSignal.timeout(2_000),
-    });
-    if (!response.ok) {
-      return {
-        configured: true,
-        reachable: false,
-        documents: 0,
-        quarantined: 0,
-        error: `status ${response.status}`,
-      };
-    }
-    const body = (await response.json()) as Record<string, unknown>;
     return {
       configured: true,
       reachable: true,
-      documents: Number(body.documents ?? 0),
-      quarantined: Number(body.quarantined ?? 0),
+      documents: Number(stats.body.documents ?? 0),
+      quarantined: Number(stats.body.quarantined ?? 0),
     };
   } catch (error) {
     return {
@@ -178,6 +155,7 @@ export async function seedDemoCorpus(
   if (!response.ok) {
     throw new Error(`VectorAnchor refused the seed (status ${response.status})`);
   }
+  discardModuleStats(target);
   const body = (await response.json()) as Record<string, unknown>;
   return {
     added: Number(body.added ?? 0),
@@ -202,6 +180,7 @@ export async function resetVectorDetection(): Promise<void> {
   if (!response.ok) {
     throw new Error(`VectorAnchor refused the reset (status ${response.status})`);
   }
+  discardModuleStats(target);
 }
 
 /**

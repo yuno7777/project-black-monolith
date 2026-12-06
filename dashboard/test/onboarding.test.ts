@@ -14,6 +14,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { GET as onboardingGet, POST as onboardingPost } from "../app/api/onboarding/route";
 import { GET as setupSessionGet } from "../app/api/onboarding/session/route";
+import { GET as operationsGet } from "../app/api/operations/route";
 import { GET as sessionsGet } from "../app/api/sessions/route";
 import { clearMemoryEvents, normalizeEvent, persistEvents } from "../lib/event-store";
 
@@ -163,6 +164,68 @@ test("dashboard readiness treats stdio MCP as a host check", async () => {
       assert.equal(body.steps[0].state, "blocked");
       assert.match(body.steps[0].detail, /TraceAudit.*HTTP 503/);
       assert.equal(body.steps[0].action.label, "./monolith doctor");
+    });
+  });
+});
+
+test("concurrent readiness views share a module probe and retry after a failure", async () => {
+  await withEnv({ ...operators(), TRACE_AUDIT_INTERNAL_URL: undefined, MCP_SHIELD_INTERNAL_URL: undefined }, async () => {
+    let probes = 0;
+    await withStubbedFetch(async (url, init) => {
+      assert.equal(url, "http://127.0.0.1:8001/stats");
+      assert.equal(new Headers(init?.headers).get("authorization"), `Bearer ${MODULE_TOKEN}`);
+      const attempt = ++probes;
+      await new Promise((resolve) => setImmediate(resolve));
+      return attempt === 1 ? new Response(null, { status: 503 }) : Response.json({ documents: 7, pending: 3 });
+    }, async () => {
+      const [setup, ops] = await Promise.all([
+        onboardingGet(asOperator(VIEWER_TOKEN)),
+        operationsGet(asOperator(VIEWER_TOKEN, "http://localhost/api/operations")),
+      ]);
+      assert.equal((await setup.json()).corpus.error, "status 503");
+      assert.equal((await ops.json()).runtimes.find((module: {module: string}) => module.module === "vector-anchor").status, 503);
+      assert.equal(probes, 1);
+
+      const fresh = await (await onboardingGet(asOperator(VIEWER_TOKEN))).json();
+      assert.equal(fresh.corpus.documents, 7);
+      assert.equal(probes, 2);
+    });
+  });
+});
+
+test("corpus seeding discards an in-flight pre-seed stats snapshot", async () => {
+  await withEnv({ ...operators(), TRACE_AUDIT_INTERNAL_URL: undefined, MCP_SHIELD_INTERNAL_URL: undefined }, async () => {
+    let probes = 0;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    let answerOriginal!: (value: Response) => void;
+    const original = new Promise<Response>((resolve) => { answerOriginal = resolve; });
+    await withStubbedFetch((url) => {
+      if (url.endsWith("/admin/seed-demo")) return Response.json({ added: 7, total: 7 });
+      assert.ok(url.endsWith("/stats"));
+      if (++probes === 1) {
+        markStarted();
+        return original;
+      }
+      return Response.json({ documents: 7 });
+    }, async () => {
+      const initial = onboardingGet(asOperator(VIEWER_TOKEN));
+      await started;
+      try {
+        const seeded = await onboardingPost(new Request("http://localhost/api/onboarding", {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${ADMIN_TOKEN}` },
+          body: JSON.stringify({ action: "seed-corpus" }),
+        }));
+        assert.equal(seeded.status, 200);
+        const fresh = onboardingGet(asOperator(VIEWER_TOKEN));
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(probes, 2);
+        assert.equal((await (await fresh).json()).corpus.documents, 7);
+      } finally {
+        answerOriginal(Response.json({ documents: 0 }));
+        await initial;
+      }
     });
   });
 });
