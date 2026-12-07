@@ -1,6 +1,7 @@
 """Rehearse approved business decisions on loopback using a durable, synthetic receipt ledger."""
 
 import argparse
+import hashlib
 import hmac
 import json
 import os
@@ -13,6 +14,7 @@ from contextlib import closing
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 MAX_BODY = 80 * 1024
 TOKEN = re.compile(r"[A-Za-z0-9._~+/=-]{16,512}")
@@ -77,6 +79,31 @@ def receipt(decision_id: str) -> dict:
     return {"id": decision_id, "status": "succeeded", "reference": f"practice-{decision_id}"}
 
 
+def private_receipt_inspection(path: Path, tenant: str, target: str) -> dict:
+    request = urlsplit(target)
+    if request.path != "/monolith":
+        raise RequestError(404, "Unknown endpoint.")
+    try:
+        params = parse_qs(request.query, keep_blank_values=True, strict_parsing=True, max_num_fields=3)
+    except ValueError as error:
+        raise RequestError(422, "Invalid inspection query.") from error
+    context = {"tenant": tenant, "protocol": "monolith-private-v1"}
+    if params == {"operation": ["check"]}:
+        return {**context, "status": "ready"}
+    if (set(params) != {"operation", "id", "digest"} or params["operation"] != ["receipt"]
+            or len(params["id"]) != 1 or not canonical_uuid(params["id"][0])
+            or len(params["digest"]) != 1 or not re.fullmatch(r"[a-f0-9]{64}", params["digest"][0])):
+        raise RequestError(422, "Invalid receipt inspection.")
+    decision_id, digest = params["id"][0], params["digest"][0]
+    uri = path.resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        prior = db.execute("select action from practice_decisions where tenant=? and id=?", (tenant, decision_id)).fetchone()
+    result = {**context, "id": decision_id, "digest": digest}
+    if prior and hmac.compare_digest(hashlib.sha256(prior[0].encode("utf-8")).hexdigest(), digest):
+        return {**result, **receipt(decision_id)}
+    return {**result, "status": "unresolved"}
+
+
 def initialize_ledger(path: Path):
     # Create with private permissions before SQLite opens the file.
     fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
@@ -118,7 +145,8 @@ class ConnectorServer(ThreadingHTTPServer):
 class PracticeServer(ConnectorServer):
     def __init__(self, port: int, path: Path, tenant: str, token: str):
         initialize_ledger(path)
-        super().__init__(port, tenant, token, partial(record, path, tenant))
+        super().__init__(port, tenant, token, partial(record, path, tenant),
+                         inspect=partial(private_receipt_inspection, path, tenant))
 
 
 class ConnectorHandler(BaseHTTPRequestHandler):

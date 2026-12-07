@@ -35,8 +35,8 @@ export function Pager({ cursors, setCursors, next, disabled }: {
   </nav>;
 }
 
-function CaseHistory({ caseId, operator, revision, busy, save, close }: {
-  caseId: string; operator: Operator; revision: number; busy: boolean; save: Save; close: () => void;
+function CaseHistory({ caseId, operator, revision, busy, save, close, privateConnector }: {
+  caseId: string; operator: Operator; revision: number; busy: boolean; save: Save; close: () => void; privateConnector: boolean;
 }) {
   const [cursors, setCursors] = useState<string[]>([]);
   const query = new URLSearchParams({ caseId, view: "case" });
@@ -59,7 +59,7 @@ function CaseHistory({ caseId, operator, revision, busy, save, close }: {
     {result?.data?.decisions.map((item) => {
       const canReview = operator.role !== "viewer" && operator.teams.includes(item.reviewer_team);
       return <DecisionReview key={`${item.id}:${item.status}:${item.first_approved_at}`} item={item} actor={operator.actor} busy={busy} save={save}
-        canReview={canReview} canEscalate={canReview || operator.role === "admin"} />;
+        canReview={canReview} canEscalate={canReview || operator.role === "admin"} privateConnector={privateConnector} />;
     })}
     <Pager cursors={cursors} setCursors={setCursors} next={result?.data?.next} disabled={busy || !result} />
     {result?.data?.activity.length ? <section className="biz-panel">
@@ -105,8 +105,8 @@ function TransferForm({ caseId, revision, busy, save, close }: {
   </div>;
 }
 
-export function CaseInbox({ operator, revision, busy, save }: {
-  operator: Operator; revision: number; busy: boolean; save: Save;
+export function CaseInbox({ operator, revision, busy, save, privateConnector }: {
+  operator: Operator; revision: number; busy: boolean; save: Save; privateConnector: boolean;
 }) {
   const [selected, setSelected] = useState<string>();
   const [transfer, setTransfer] = useState<string>();
@@ -119,7 +119,7 @@ export function CaseInbox({ operator, revision, busy, save }: {
   const result = usePage<CasePage>(`/cases?${query}`, revision);
 
   if (selected) return <CaseHistory caseId={selected} operator={operator} revision={revision}
-    busy={busy} save={save} close={() => setSelected(undefined)} />;
+    busy={busy} save={save} close={() => setSelected(undefined)} privateConnector={privateConnector} />;
 
   return <>
     <form className="biz-panel biz-grid" onSubmit={(event) => {

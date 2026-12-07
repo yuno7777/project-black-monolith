@@ -2,7 +2,7 @@ import { useState } from "react";
 import { zendeskActionTarget } from "@/lib/business-policy";
 import type { BusinessWorkspace } from "@/lib/business-store";
 import { actionNames, ActionPreview, type Save } from "./business-ui";
-import { ZendeskRecovery } from "./ZendeskRecovery";
+import { ConnectorRecovery } from "./ConnectorRecovery";
 
 export type Filter = "all" | "expired" | "pending" | "due_soon" | "escalated" | "denied" | "changes_requested" | "uncertain" | "succeeded";
 const options: Record<Filter, string> = {
@@ -13,8 +13,8 @@ const options: Record<Filter, string> = {
 type Decision = BusinessWorkspace["decisions"][number];
 type Choice = "approve" | "deny" | "request_changes" | "confirm" | "not_applied" | "escalate";
 
-export function DecisionReview({ item, actor, busy, save, canReview, canEscalate }: {
-  item: Decision; actor: string; busy: boolean; save: Save; canReview: boolean; canEscalate: boolean;
+export function DecisionReview({ item, actor, busy, save, canReview, canEscalate, privateConnector }: {
+  item: Decision; actor: string; busy: boolean; save: Save; canReview: boolean; canEscalate: boolean; privateConnector?: boolean;
 }) {
   const [note, setNote] = useState("");
   const [choice, setChoice] = useState<Choice | null>(null);
@@ -41,8 +41,8 @@ export function DecisionReview({ item, actor, busy, save, canReview, canEscalate
     {item.reference && <p>Confirmation reference <code>{item.reference}</code></p>}
     {item.reviewer && <p>Reviewed by {item.reviewer}</p>}
     <details><summary>Action details</summary><dl className="biz-fields"><div><dt>Decision ID</dt><dd>{item.id}</dd></div><div><dt>Session</dt><dd>{item.session_id}</dd></div><div><dt>Content digest</dt><dd>{item.digest}</dd></div></dl></details>
-    {canReview && item.status === "uncertain" && zendeskActionTarget(item.action) &&
-      <ZendeskRecovery id={item.id} digest={item.digest} busy={busy} save={save} />}
+    {canReview && item.status === "uncertain" && (privateConnector || zendeskActionTarget(item.action)) &&
+      <ConnectorRecovery id={item.id} digest={item.digest} busy={busy} save={save} privateConnector={privateConnector} />}
     {actions.length > 0 && <div className="biz-buttons">{actions.map((value) =>
       value === "approve" && alreadyApproved ? null : <button key={value} className="ghost-btn" disabled={busy}
         onClick={() => { setChoice(value); setNote(""); }}>{label[value]}</button>)}</div>}
@@ -72,9 +72,9 @@ export function DecisionReview({ item, actor, busy, save, canReview, canEscalate
   </article>;
 }
 
-export function DecisionInbox({ decisions, operator, filter, setFilter, search, submitSearch, busy, save }: {
+export function DecisionInbox({ decisions, operator, filter, setFilter, search, submitSearch, busy, save, privateConnector }: {
   decisions: Decision[]; operator: { actor: string; role: string; teams: string[] }; filter: Filter; setFilter: (v: Filter) => void;
-  search: string; submitSearch: (value: string) => void; busy: boolean; save: Save;
+  search: string; submitSearch: (value: string) => void; busy: boolean; save: Save; privateConnector: boolean;
 }) {
   return <><form className="biz-panel biz-grid" onSubmit={(event) => {
     event.preventDefault();
@@ -89,7 +89,7 @@ export function DecisionInbox({ decisions, operator, filter, setFilter, search, 
     {decisions.map((item) => {
       const canReview = operator.role !== "viewer" && operator.teams.includes(item.reviewer_team);
       return <DecisionReview key={`${item.id}:${item.status}:${item.first_approved_at}`} item={item} actor={operator.actor} busy={busy} save={save}
-        canReview={canReview} canEscalate={canReview || operator.role === "admin"} />;
+        canReview={canReview} canEscalate={canReview || operator.role === "admin"} privateConnector={privateConnector} />;
     })}
   </>;
 }

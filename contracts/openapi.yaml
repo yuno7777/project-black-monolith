@@ -449,6 +449,32 @@ paths:
                   affectedAgents: { type: array, maxItems: 50, items: { type: string } }
                   rows: { type: array, maxItems: 50, items: { type: object } }
         "422": { description: The draft policy, history window, or sample size is invalid. }
+  /api/business/private-connector:
+    post:
+      operationId: inspectPrivateBusinessConnector
+      description: Verify the configured connector as an admin, or inspect and record an exact receipt as a reviewer on the assigned team. The connector only receives read-only requests.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operation]
+              properties:
+                operation: { type: string, enum: [check, receipt, confirm] }
+                id: { type: string, format: uuid, description: Required for receipt and confirm. }
+                digest: { type: string, pattern: '^[a-f0-9]{64}$', description: Decision digest required for receipt and confirm. }
+      responses:
+        "200": { description: Protocol version, receipt reference or null, or reconciled decision. }
+        "403": { description: An admin or matching reviewer role is required. }
+        "404": { description: Decision was not found in the operator's tenant. }
+        "409": { description: Decision cannot be reconciled or delivery remains unverified. }
+        "422": { description: The request is invalid. }
+        "502": { description: The connector did not return a valid verification. }
+        "503": { description: A private connector is unavailable for the tenant. }
   /api/business/report:
     get:
       operationId: readBusinessSupervisorReport

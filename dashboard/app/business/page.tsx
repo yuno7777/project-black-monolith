@@ -9,6 +9,7 @@ import { AgentDirectory } from "./AgentDirectory";
 import { CaseInbox, Pager } from "./CaseInbox";
 import { DecisionInbox, type Filter } from "./DecisionInbox";
 import { PolicyPractice } from "./PolicyPractice";
+import { PrivateConnectorSetup } from "./PrivateConnectorSetup";
 import { SupervisorReport } from "./SupervisorReport";
 import { ZendeskSetup } from "./ZendeskSetup";
 import { businessRequest, type Save } from "./business-ui";
@@ -17,6 +18,7 @@ import "./business.css";
 type DecisionPage = Pick<BusinessWorkspace, "decisions" | "next">;
 type ActivityPage = Pick<BusinessWorkspace, "activity" | "activityNext">;
 type Workspace = BusinessWorkspace & {
+  privateConnector: boolean;
   operator: { actor: string; role: string; teams: string[] };
   decisionPage?: DecisionPage & { cursors: string[] };
   activityPage?: ActivityPage & { cursors: string[] };
@@ -112,16 +114,16 @@ export default function BusinessPage() {
         {workspace && <>
           {section === "Decision inbox" && decisions && <>
             {focusedId && <div className="biz-heading"><span>Decision {focusedId}</span><button className="ghost-btn" onClick={() => openCases("all")}>Clear selection</button></div>}
-            <DecisionInbox decisions={decisions.decisions} operator={workspace.operator} filter={filter} setFilter={openCases} search={search} submitSearch={submitSearch} busy={busy || loadingPage} save={save} />
+            <DecisionInbox decisions={decisions.decisions} operator={workspace.operator} filter={filter} setFilter={openCases} search={search} submitSearch={submitSearch} busy={busy || loadingPage} save={save} privateConnector={workspace.privateConnector} />
             {(decisions.next || workspace.decisionPage?.cursors.length) ? <Pager cursors={workspace.decisionPage?.cursors ?? []}
               setCursors={(cursors) => void loadPage("decisions", cursors)} next={decisions.next} disabled={busy || loadingPage} /> : null}
           </>}
-          {section === "Cases" && <CaseInbox operator={workspace.operator} revision={revision} busy={busy} save={save} />}
+          {section === "Cases" && <CaseInbox operator={workspace.operator} revision={revision} busy={busy} save={save} privateConnector={workspace.privateConnector} />}
           {section === "Agents" && <AgentDirectory agents={workspace.agents} activity={workspace.activity} admin={workspace.operator.role === "admin"} busy={busy} save={save} zendeskTicket={zendeskTicket} />}
-          {section === "Connector setup" && workspace.operator.role === "admin" && <ZendeskSetup openAgents={(recipient) => {
+          {section === "Connector setup" && workspace.operator.role === "admin" && (workspace.privateConnector ? <PrivateConnectorSetup /> : <ZendeskSetup openAgents={(recipient) => {
             setZendeskTicket(recipient);
             setSection("Agents");
-          }} />}
+          }} />)}
           {section === "Policies & practice" && <PolicyPractice key={workspace.policyRevision} policy={workspace.policy}
             policyRevision={workspace.policyRevision} admin={workspace.operator.role === "admin"} busy={busy} save={save} />}
           {section === "Activity & reports" && activity && <>

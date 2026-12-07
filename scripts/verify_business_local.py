@@ -9,6 +9,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 from monolith_wrap import _opener
@@ -20,6 +21,25 @@ def connector_handler(token, tenant, writes):
     class Connector(BaseHTTPRequestHandler):
         def log_message(self, *_args):
             pass
+
+        def do_GET(self):
+            target = urlsplit(self.path)
+            if target.path != "/actions" or self.headers.get("Authorization") != f"Bearer {token}":
+                self.send_error(403)
+                return
+            query = parse_qs(target.query)
+            result = {"tenant": tenant, "protocol": "monolith-private-v1"}
+            if query == {"operation": ["check"]}:
+                self.send_json({**result, "status": "ready"})
+                return
+            decision_id, digest = query["id"][0], query["digest"][0]
+            result.update(id=decision_id, digest=digest, status="unresolved")
+            for item in writes:
+                content = json.dumps(item["action"], sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+                if item["id"] == decision_id and hashlib.sha256(content.encode()).hexdigest() == digest:
+                    result.update(status="succeeded", reference="receipt-" + decision_id)
+                    break
+            self.send_json(result)
 
         def do_POST(self):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -33,8 +53,10 @@ def connector_handler(token, tenant, writes):
                 # The provider received the action, then the connection broke.
                 self.close_connection = True
                 return
-            result = json.dumps({"id": payload["id"], "status": "succeeded",
-                                 "reference": "receipt-" + payload["id"]}).encode()
+            self.send_json({"id": payload["id"], "status": "succeeded", "reference": "receipt-" + payload["id"]})
+
+        def send_json(self, result):
+            result = json.dumps(result).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(result)))
@@ -78,6 +100,7 @@ def exercise(env, logs, port, psql):
             "OPERATOR_TOKENS_JSON": json.dumps(operator_accounts),
             "MONOLITH_BUSINESS_CONNECTORS_JSON": json.dumps([{
                 "tenant": tenant, "url": f"http://127.0.0.1:{server.server_port}/actions", "token": connector_token,
+                "provider": "private",
             }]),
             "MONOLITH_BUSINESS_REVIEWERS_JSON": json.dumps([
                 {"tenant": tenant, "actor": "finance-reviewer", "teams": ["finance"]},
@@ -127,6 +150,11 @@ def check_workflow(env, psql, api, tenant, agent, tokens, workload, writes):
 
     request(api + "/agents", tokens["read-only"], payload=agent_record, expected=403)
     request(api + "/agents", manager, payload=agent_record)
+    private = api + "/private-connector"
+    require(request(private, manager, payload={"operation": "check"}) == {"protocol": "monolith-private-v1"}
+            and not writes, "Private connector setup dispatched or returned unexpected metadata.")
+    request(private, support, payload={"operation": "check"}, expected=403)
+    request(private, tokens["other-manager"], payload={"operation": "check"}, expected=503)
     request(api + "/policies", manager, payload={"policy": policy})
     preview = request(api + "/practice", workload, payload={"templateId": "refund", "action": refund})
     require(preview["ok"] and preview["reviewerTeam"] == "finance", "Workload practice routing failed.")
@@ -204,7 +232,17 @@ def check_workflow(env, psql, api, tenant, agent, tokens, workload, writes):
     review(interrupted, finance, expected=409)
     report = snapshot()["report"]
     require(report["uncertain"] == 1 and report["succeeded"] == 2, "Report does not match provider outcomes.")
-    reconciled = review(interrupted, finance, "confirm", note="Verified the provider receipt.")
+    check = {"operation": "receipt", "id": interrupted["id"], "digest": interrupted["digest"]}
+    request(private, support, payload=check, expected=403)
+    request(private, tokens["other-manager"], payload=check, expected=404)
+    request(private, finance, payload={**check, "digest": "0" * 64}, expected=409)
+    reference = "receipt-" + interrupted["id"]
+    require(request(private, finance, payload=check) == {"reference": reference}, "Exact receipt did not resolve.")
+    confirm = {**check, "operation": "confirm"}
+    reconciled = request(private, finance, payload=confirm)["decision"]
+    require(reconciled["reference"] == reference, "Verified receipt was not saved.")
+    request(private, finance, payload=confirm, expected=409)
+    print("Verified private connector check and exact receipt recovery after lost acknowledgement with zero replays.")
     require(reconciled["status"] == "succeeded" and len(writes) == 3, "Reconciliation caused a write.")
     revised = proposal(waiting_reply, case="case-02")
     review(revised, support, "request_changes", note="Include the reference in the reply.")

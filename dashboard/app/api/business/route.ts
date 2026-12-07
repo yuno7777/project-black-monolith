@@ -1,7 +1,7 @@
 import { businessHistory, businessWorkspace } from "@/lib/business-store";
 import { BUSINESS_TEMPLATES } from "@/lib/business-policy";
 import { businessOperator, businessError } from "@/lib/business-http";
-import { reviewerTeams } from "@/lib/business-connector";
+import { reviewerTeams, usesPrivateConnector } from "@/lib/business-connector";
 import { TriageError } from "@/lib/github-triage";
 
 export const runtime = "nodejs";
@@ -28,8 +28,11 @@ export async function GET(req: Request) {
     if (view !== null) throw new TriageError(422, "invalid business workspace view");
     const teams = reviewerTeams(operator.tenant_id, operator.actor);
     const workspace = await businessWorkspace(operator.tenant_id, page);
+    let privateConnector = false;
+    try { privateConnector = usesPrivateConnector(operator.tenant_id); }
+    catch { /* An invalid connector configuration does not prevent reviewing history. */ }
     return Response.json({ ...workspace, templates: BUSINESS_TEMPLATES,
-      operator: { role: operator.role, actor: operator.actor, teams } }, { headers });
+      privateConnector, operator: { role: operator.role, actor: operator.actor, teams } }, { headers });
   } catch (error) {
     return businessError(error);
   }

@@ -69,7 +69,7 @@ function connectorUrl(raw: unknown): string | undefined {
 }
 
 function findConnector(tenant: string) {
-  let config: { url: string; token: string; zendesk: boolean } | undefined;
+  let config: { url: string; token: string; provider: unknown } | undefined;
   for (const entry of configuredList("MONOLITH_BUSINESS_CONNECTORS_JSON")) {
     if (!entry || typeof entry !== "object" || !("tenant" in entry) || !identity(entry.tenant) ||
         !("url" in entry) || !("token" in entry) || !isBearerToken(entry.token)) {
@@ -79,7 +79,7 @@ function findConnector(tenant: string) {
     if (!url) throw new TriageError(503, "business connector URL is invalid");
     if (entry.tenant === tenant) {
       if (config) throw new TriageError(503, "multiple connectors configured for tenant");
-      config = { url, token: entry.token, zendesk: "provider" in entry && entry.provider === "zendesk" };
+      config = { url, token: entry.token, provider: "provider" in entry ? entry.provider : undefined };
     }
   }
   return config;
@@ -92,7 +92,11 @@ function connectorConfig(tenant: string) {
 }
 
 export function usesZendeskConnector(tenant: string) {
-  return findConnector(tenant)?.zendesk === true;
+  return findConnector(tenant)?.provider === "zendesk";
+}
+
+export function usesPrivateConnector(tenant: string) {
+  return findConnector(tenant)?.provider === "private";
 }
 
 /** Resolve the operator-configured tenant endpoint before claiming an approval. */
@@ -123,8 +127,8 @@ export function businessDispatcher(tenant: string) {
 const zendeskTicketId = /^[1-9][0-9]{0,17}$/;
 
 async function zendeskInspection(tenant: string, query: Record<string, string>) {
-  const { url, token, zendesk } = connectorConfig(tenant);
-  if (!zendesk) throw new TriageError(503, "configure this tenant's connector with provider zendesk");
+  const { url, token, provider } = connectorConfig(tenant);
+  if (provider !== "zendesk") throw new TriageError(503, "configure this tenant's connector with provider zendesk");
   const endpoint = new URL(url);
   endpoint.search = new URLSearchParams(query).toString();
   try {
@@ -146,6 +150,46 @@ async function zendeskInspection(tenant: string, query: Record<string, string>) 
     if (error instanceof TriageError) throw error;
   }
   throw new TriageError(502, "the Zendesk connector could not verify this request");
+}
+
+async function privateInspection(tenant: string, query: Record<string, string>) {
+  const { url, token, provider } = connectorConfig(tenant);
+  if (provider !== "private") throw new TriageError(503, "configure this tenant's connector with provider private");
+  const endpoint = new URL(url);
+  endpoint.search = new URLSearchParams(query).toString();
+  try {
+    const response = await fetch(endpoint, {
+      headers: { authorization: `Bearer ${token}` },
+      redirect: "error", cache: "no-store", signal: AbortSignal.timeout(4000),
+    });
+    if (response.status === 200) {
+      const result = await readJsonBody(response, 2048);
+      if (result && typeof result === "object" && "tenant" in result && result.tenant === tenant &&
+          "protocol" in result && result.protocol === "monolith-private-v1") {
+        return result as Record<string, unknown>;
+      }
+    } else {
+      await response.body?.cancel();
+    }
+  } catch { /* Connection or schema failure leaves the verified state unchanged. */ }
+  throw new TriageError(502, "the private connector could not verify this request");
+}
+
+export async function checkPrivateConnector(tenant: string) {
+  const result = await privateInspection(tenant, { operation: "check" });
+  if (result.status !== "ready") throw new TriageError(502, "the private connector is not ready");
+  return { protocol: "monolith-private-v1" };
+}
+
+export async function lookupPrivateReceipt(tenant: string, id: string, action: BusinessAction) {
+  const canonical = Object.fromEntries(Object.entries(action).sort(([left], [right]) => left < right ? -1 : Number(left > right)));
+  const digest = createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
+  const result = await privateInspection(tenant, { operation: "receipt", id, digest });
+  if (result.id === id && result.digest === digest) {
+    if (result.status === "unresolved") return null;
+    if (result.status === "succeeded" && identity(result.reference)) return result.reference;
+  }
+  throw new TriageError(502, "the private connector returned an invalid receipt");
 }
 
 export async function checkZendeskTicket(tenant: string, ticket: unknown) {

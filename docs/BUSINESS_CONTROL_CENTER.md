@@ -319,6 +319,44 @@ inbox. The connector implements the integration with your payment,
 messaging, sales or invoice system. The workflow templates define the actions
 that Black Monolith can review.
 
+### Enable private connector receipt lookup
+
+Set `"provider":"private"` on the tenant's existing connector entry to
+enable the read-only protocol below. Keep the write POST unchanged. Use
+**Connector setup → Check connection** to verify the credential, tenant, and
+protocol. Use **Policies & practice** to preview how a synthetic action would
+be routed. The connector remains responsible for validating resource scope
+against the provider before applying an approved write.
+
+Support authenticated GET requests on the configured action endpoint. The
+same credential is used for POST and GET.
+
+- With `operation=check`, return HTTP 200 and
+  `{"tenant":"tenant-a","protocol":"monolith-private-v1","status":"ready"}`.
+- With `operation=receipt&id=DECISION_UUID&digest=ACTION_SHA256`, search only
+  the connector's tenant and durable receipts. Echo `tenant`, `protocol`,
+  `id`, and `digest`. Return `"status":"succeeded"` and a stable provider
+  `reference` only for one verified receipt. Return
+  `"status":"unresolved"` for absent, mismatched, or ambiguous evidence.
+  Neither GET operation should initiate a write.
+
+The receipt digest is the lowercase SHA-256 of the approved action object
+encoded as UTF-8 JSON with keys sorted in lexical order, compact separators,
+and Unicode characters preserved. Hash only the `action` object. The
+dashboard independently validates the submitted decision digest, then computes
+the connector digest from the stored action. **Record confirmed action**
+performs a fresh lookup and records the verified reference against the
+uncertain decision.
+
+The loopback practice connector implements this protocol with SQLite
+receipts. Its HTTP handler in `scripts/business_practice_connector.py`
+serves as a Python reference for request validation and receipt lookup.
+Run the compatibility tests from the repository root.
+
+```sh
+python3 -m unittest discover -s scripts/tests -p 'test_business_practice_connector.py'
+```
+
 ## Recover after a database restore
 
 Keep the dashboard stopped and its connector credential disabled while
