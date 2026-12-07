@@ -357,6 +357,55 @@ Run the compatibility tests from the repository root.
 python3 -m unittest discover -s scripts/tests -p 'test_business_practice_connector.py'
 ```
 
+### Connect an approved Jira issue or Slack channel
+
+The message connector runs separately from the dashboard. Use a dedicated
+provider account and keep its credentials in the connector process. Choose
+one adapter and allowlist the specific issues or channels it can reach.
+Deploy the loopback listener alongside the dashboard or put a private HTTPS
+reverse proxy in front of it. Configure the tenant's existing connector entry
+with `"provider":"private"`, its HTTPS URL or loopback address, and the
+shared credential from `MONOLITH_MESSAGE_CONNECTOR_TOKEN`.
+
+- **Jira Cloud** adds a comment to one allowlisted issue. Set
+  `MONOLITH_JIRA_SITE` to the site slug, `MONOLITH_JIRA_EMAIL` to the
+  account email, and `MONOLITH_JIRA_API_TOKEN` to its API token. Give the
+  account permission to read the issue and add and inspect its comments.
+  Use a recipient such as `jira:example:OPS-42`.
+- **Slack** posts one channel message through a bot. Set
+  `MONOLITH_SLACK_WORKSPACE` and `MONOLITH_SLACK_BOT_TOKEN`. Use a workspace
+  installation with `chat:write`, the history scope for the allowed channel
+  type, and access to message metadata. Invite the bot to the allowed
+  channels. Use a recipient such as `slack:T12345678:C12345678`.
+
+```sh
+python3 scripts/business_message_connector.py jira --tenant tenant-a \
+  --db /var/lib/monolith/jira-dispatch.sqlite --allow OPS-42
+python3 scripts/business_message_connector.py slack --tenant tenant-b --port 4179 \
+  --db /var/lib/monolith/slack-dispatch.sqlite --allow C12345678
+```
+
+Run the command for your chosen tenant. Panel **Check connection** verifies
+the provider identity. Register a support agent with permission to propose
+`customer_reply` and use the **Customer support** template. Set
+`recipient` to the exact target and write one plain-text line of at most
+4,000 UTF-8 bytes. Slack message text also excludes the characters
+`&`, `<` and `>` to preserve the approved text. The reviewer sees
+the exact destination and body before approving the call.
+
+The SQLite file is the adapter's durable dispatch ledger. Keep it on a
+private persistent volume and include it in backup and restore drills. If
+delivery is uncertain, look up the provider receipt from the original
+decision. Jira inspects up to four pages of issue comments. Slack inspects
+up to four pages around the dispatch time. Both leave incomplete or
+ambiguous results unresolved. Preserve the ledger when restarting an
+adapter and pause writes during restore until pending decisions and
+provider receipts have been reviewed.
+
+```sh
+python3 -m unittest discover -s scripts/tests -p 'test_business_message_connector.py'
+```
+
 ## Recover after a database restore
 
 Keep the dashboard stopped and its connector credential disabled while

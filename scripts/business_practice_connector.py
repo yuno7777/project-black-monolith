@@ -79,22 +79,33 @@ def receipt(decision_id: str) -> dict:
     return {"id": decision_id, "status": "succeeded", "reference": f"practice-{decision_id}"}
 
 
-def private_receipt_inspection(path: Path, tenant: str, target: str) -> dict:
+def private_inspection_query(target: str) -> tuple[str, str] | None:
     request = urlsplit(target)
-    if request.path != "/monolith":
+    if request.path != "/monolith" or request.scheme or request.netloc or request.fragment:
         raise RequestError(404, "Unknown endpoint.")
     try:
         params = parse_qs(request.query, keep_blank_values=True, strict_parsing=True, max_num_fields=3)
     except ValueError as error:
         raise RequestError(422, "Invalid inspection query.") from error
-    context = {"tenant": tenant, "protocol": "monolith-private-v1"}
     if params == {"operation": ["check"]}:
-        return {**context, "status": "ready"}
+        return None
     if (set(params) != {"operation", "id", "digest"} or params["operation"] != ["receipt"]
             or len(params["id"]) != 1 or not canonical_uuid(params["id"][0])
             or len(params["digest"]) != 1 or not re.fullmatch(r"[a-f0-9]{64}", params["digest"][0])):
         raise RequestError(422, "Invalid receipt inspection.")
-    decision_id, digest = params["id"][0], params["digest"][0]
+    return params["id"][0], params["digest"][0]
+
+
+def canonical_action(action: dict) -> str:
+    return json.dumps(action, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def private_receipt_inspection(path: Path, tenant: str, target: str) -> dict:
+    query = private_inspection_query(target)
+    context = {"tenant": tenant, "protocol": "monolith-private-v1"}
+    if query is None:
+        return {**context, "status": "ready"}
+    decision_id, digest = query
     uri = path.resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as db:
         prior = db.execute("select action from practice_decisions where tenant=? and id=?", (tenant, decision_id)).fetchone()
@@ -116,7 +127,7 @@ def initialize_ledger(path: Path):
 
 
 def record(path: Path, tenant: str, decision_id: str, action: dict) -> dict:
-    content = json.dumps(action, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    content = canonical_action(action)
     # One transaction serializes competing deliveries, even across server restarts.
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("""insert into practice_decisions (tenant,id,action) values (?,?,?)
