@@ -30,6 +30,7 @@ export type BusinessDecision = {
   action: BusinessAction; digest: string; reviewer_team: string; reason: string; status: Status;
   reviewer: string | null; reference: string | null; created_at: string; expires_at: string; reviewed_at: string | null;
   escalated_at: string | null; escalated_by: string | null;
+  required_approvals: 1 | 2; first_approved_by: string | null; first_approved_at: string | null;
 };
 
 export type BusinessAgent = {
@@ -282,6 +283,7 @@ export function practiceBusinessAction(workload: Workload, input: {templateId: B
 type Review = {
   id: string; digest: string; decision: "approve" | "deny" | "request_changes" | "confirm" | "not_applied"; note?: string;
   providerReference?: string;
+  approvalStage?: "first" | "final";
 };
 export type DispatchOutcome = {status: "succeeded" | "failed" | "uncertain"; reference?: string};
 
@@ -342,12 +344,21 @@ export async function reviewBusinessAction(tenant: string, actor: string, teams:
   const reconcile = input.decision === "confirm" || input.decision === "not_applied";
   if (!UUID.test(input.id) || !/^[0-9a-f]{64}$/.test(input.digest) ||
       !["approve","deny","request_changes","confirm","not_applied"].includes(input.decision) ||
+      (input.approvalStage !== undefined && (input.decision !== "approve" ||
+        !["first","final"].includes(input.approvalStage))) ||
       (input.note !== undefined && (typeof input.note !== "string" || input.note.length > 1000 || input.note.includes("\0"))) ||
       ((reconcile || input.decision === "request_changes") && !input.note?.trim())) {
     throw new TriageError(422, "invalid review or missing review note");
   }
   const claimed = await withTenantDb(tenant, async db => {
     await lockConfig(db, tenant);
+    if (input.decision === "approve") {
+      const { rows: [scope] } = await db.query<{agent_id: string; session_id: string}>(
+        "select agent_id,session_id from monolith.business_decisions where tenant_id=$1 and id=$2 and required_approvals=2",
+        [tenant,input.id],
+      );
+      if (scope) await lockSession(db, tenant, scope.agent_id, scope.session_id);
+    }
     const {rows} = await db.query<BusinessDecision & {expired: boolean; stranded: boolean}>(`select *,
       expires_at<=clock_timestamp() as expired, reviewed_at<clock_timestamp()-interval '1 minute' as stranded
       from monolith.business_decisions where tenant_id=$1 and id=$2 for update`, [tenant,input.id]);
@@ -362,7 +373,27 @@ export async function reviewBusinessAction(tenant: string, actor: string, teams:
       return result.rows[0];
     }
     if (row.status !== "pending") throw new TriageError(409, "proposal is no longer pending");
-    const status = row.expired ? "expired" : input.decision === "approve" ? "dispatching" :
+    const dual = input.decision === "approve" && row.required_approvals === 2;
+    if (!dual && input.approvalStage !== undefined) throw new TriageError(409, "this proposal uses single approval");
+    const revoked = dual && await sessionRevokedIn(db, tenant, row.agent_id, row.session_id);
+    let expired = row.expired;
+    if (dual && !revoked && !expired) {
+      if (row.first_approved_by === actor) throw new TriageError(409, "a different reviewer must record the second approval");
+      const expectedStage = row.first_approved_by ? "final" : "first";
+      if (input.approvalStage !== expectedStage) throw new TriageError(409, "approval stage changed; reload the decision");
+      if (!row.first_approved_by) {
+        const { rows: [first] } = await db.query<BusinessDecision>(`with decision_time as (select clock_timestamp() as at)
+          update monolith.business_decisions d set first_approved_by=$3,first_approved_at=t.at
+          from decision_time t where d.tenant_id=$1 and d.id=$2 and d.expires_at>t.at returning d.*`,
+        [tenant,input.id,actor]);
+        if (first) {
+          await audit(db, tenant, actor, "first_approval_recorded", input.note?.trim() || "", input.id);
+          return first;
+        }
+        expired = true;
+      }
+    }
+    const status = revoked ? "revoked" : expired ? "expired" : input.decision === "approve" ? "dispatching" :
       input.decision === "deny" ? "denied" : "changes_requested";
     // The partial unique index also serializes two different refund proposals for the same case.
     const result = await db.query<BusinessDecision>(`update monolith.business_decisions
@@ -427,7 +458,8 @@ export function readCaseEvidence(tenant: string, caseId: string) {
         (select coalesce(jsonb_agg(to_jsonb(decision) order by decision.created_at desc, decision.id desc), '[]')
            from (select id, case_id, template_id, agent_id, session_id, action->>'kind' as kind,
                          digest, reviewer_team, status as recorded_status, ${EFFECTIVE_STATUS} as status,
-                         reviewer, reference, created_at, expires_at, reviewed_at, escalated_at, escalated_by
+                         reviewer, reference, created_at, expires_at, reviewed_at, escalated_at, escalated_by,
+                         required_approvals, first_approved_by, first_approved_at
                     from monolith.business_decisions
                    where tenant_id=c.tenant_id and case_id=c.case_id
                    order by created_at desc,id desc limit $3) decision) as decisions,

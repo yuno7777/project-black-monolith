@@ -184,6 +184,18 @@ $125.00. The order and destination identify what finance is authorizing.
 
 ## Review the shift
 
+In **Policies & practice → Require two reviewers**, select the actions
+that need two approvals. The policy comparison shows the number of approvals
+required for the example. The first reviewer records their approval on the
+pending proposal. A different authenticated reviewer on the same assigned
+team can then select **Approve and send** before the original deadline.
+Changing a policy closes pending proposals as stale. The case evidence keeps
+both approving identities and timestamps for proposals that were sent.
+
+API clients submit `approvalStage: "first"` or `approvalStage: "final"`
+with `decision: "approve"` on proposals whose `required_approvals` is 2.
+A stale stage returns HTTP 409 and the client can reload the decision.
+
 In **Activity & reports**, open **Awaiting review** to find pending work,
 **Past deadline** to see missed approvals, and **Uncertain outcome** for
 sends awaiting provider reconciliation. The report also counts denials,

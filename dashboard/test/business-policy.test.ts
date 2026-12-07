@@ -84,3 +84,14 @@ test("dedicated action teams preserve fallbacks and the refund threshold", () =>
     assert.throws(() => parseBusinessPolicy({ ...policy, actionTeams }), BusinessPolicyError);
   }
 });
+
+test("two-reviewer policy validates and canonicalizes selected action kinds", () => {
+  const two = parseBusinessPolicy({ ...policy, twoReviewerActions: ["customer_reply", "refund"] });
+  assert.deepEqual(two.twoReviewerActions, ["refund", "customer_reply"]);
+  assert.equal(evaluateBusinessAction(parseBusinessAction(refund), two).requiredApprovals, 2);
+  assert.equal(evaluateBusinessAction(parseBusinessAction(refund), policy).requiredApprovals, 1);
+  assert.deepEqual(parseBusinessPolicy({ ...policy, twoReviewerActions: [] }), policy);
+  for (const twoReviewerActions of ["refund", ["refund", "refund"], ["unknown"], [null]]) {
+    assert.throws(() => parseBusinessPolicy({ ...policy, twoReviewerActions }), BusinessPolicyError);
+  }
+});

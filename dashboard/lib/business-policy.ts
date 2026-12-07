@@ -23,12 +23,14 @@ export type BusinessAction =
 export type BusinessActionKind = BusinessAction["kind"];
 export type BusinessTemplateId = "support" | "sales" | "invoice" | "refund";
 export const BUSINESS_ACTION_TEAM_OVERRIDES = ["customer_reply", "zendesk_status", "crm_update", "invoice_review"] as const;
+export const BUSINESS_ACTION_KINDS = ["refund", ...BUSINESS_ACTION_TEAM_OVERRIDES] as const;
 export type BusinessPolicy = {
   refundThresholdMinor: number;
   currency: Currency;
   defaultTeam: string;
   financeTeam: string;
   actionTeams?: Partial<Record<typeof BUSINESS_ACTION_TEAM_OVERRIDES[number], string>>;
+  twoReviewerActions?: BusinessActionKind[];
 };
 
 export const DEFAULT_BUSINESS_POLICY: Readonly<BusinessPolicy> = Object.freeze({
@@ -96,7 +98,7 @@ function minorUnits(value: unknown, minimum: number): number {
 
 export function parseBusinessPolicy(input: unknown): BusinessPolicy {
   const value = object(input);
-  fields(value, ["refundThresholdMinor", "currency", "defaultTeam", "financeTeam"], ["actionTeams"]);
+  fields(value, ["refundThresholdMinor", "currency", "defaultTeam", "financeTeam"], ["actionTeams", "twoReviewerActions"]);
   const policy: BusinessPolicy = {
     refundThresholdMinor: minorUnits(value.refundThresholdMinor, 0),
     currency: currency(value.currency),
@@ -111,6 +113,14 @@ export function parseBusinessPolicy(input: unknown): BusinessPolicy {
       if (Object.hasOwn(overrides, kind)) actionTeams[kind] = team(overrides[kind]);
     }
     if (Object.keys(actionTeams).length) policy.actionTeams = actionTeams;
+  }
+  if ("twoReviewerActions" in value) {
+    const kinds = value.twoReviewerActions;
+    if (!Array.isArray(kinds) || kinds.length > BUSINESS_ACTION_KINDS.length ||
+        new Set(kinds).size !== kinds.length || !kinds.every(kind => BUSINESS_ACTION_KINDS.includes(kind))) {
+      throw new BusinessPolicyError("Select each two-reviewer action kind at most once.");
+    }
+    if (kinds.length) policy.twoReviewerActions = BUSINESS_ACTION_KINDS.filter(kind => kinds.includes(kind));
   }
   return policy;
 }
@@ -186,23 +196,24 @@ export function validateTemplateAction(templateId: unknown, action: BusinessActi
 }
 
 export function evaluateBusinessAction(action: BusinessAction, policy: BusinessPolicy) {
+  const requiredApprovals = policy.twoReviewerActions?.includes(action.kind) ? 2 : 1;
   if (action.kind === "refund") {
     if (action.currency !== policy.currency) {
       throw new BusinessPolicyError("Refund and policy currencies must match.");
     }
     if (action.amountMinor > policy.refundThresholdMinor) {
-      return { reviewerTeam: policy.financeTeam, reason: "Refund exceeds the finance review threshold." };
+      return { reviewerTeam: policy.financeTeam, reason: "Refund exceeds the finance review threshold.", requiredApprovals };
     }
-    return { reviewerTeam: policy.defaultTeam, reason: "Refund is at or below the finance review threshold." };
+    return { reviewerTeam: policy.defaultTeam, reason: "Refund is at or below the finance review threshold.", requiredApprovals };
   }
   const assignedTeam = policy.actionTeams?.[action.kind];
   if (assignedTeam) {
-    return { reviewerTeam: assignedTeam, reason: "This action has a dedicated review team." };
+    return { reviewerTeam: assignedTeam, reason: "This action has a dedicated review team.", requiredApprovals };
   }
   if (action.kind === "invoice_review") {
-    return { reviewerTeam: policy.financeTeam, reason: "Invoice review requires the finance team." };
+    return { reviewerTeam: policy.financeTeam, reason: "Invoice review requires the finance team.", requiredApprovals };
   }
-  return { reviewerTeam: policy.defaultTeam, reason: "Standard team approval is required." };
+  return { reviewerTeam: policy.defaultTeam, reason: "Standard team approval is required.", requiredApprovals };
 }
 
 export function practiceBusinessAction(input: unknown, policy: unknown, templateId?: unknown) {

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { BUSINESS_ACTION_TEAM_OVERRIDES, BUSINESS_CURRENCIES, BUSINESS_TEMPLATES, ZENDESK_STATUS_ORIGINS, ZENDESK_STATUS_TARGETS, type BusinessAction, type BusinessPolicy } from "@/lib/business-policy";
+import { BUSINESS_ACTION_KINDS, BUSINESS_ACTION_TEAM_OVERRIDES, BUSINESS_CURRENCIES, BUSINESS_TEMPLATES, ZENDESK_STATUS_ORIGINS, ZENDESK_STATUS_TARGETS, type BusinessAction, type BusinessPolicy } from "@/lib/business-policy";
 import { actionNames, businessRequest, decimalAmount, type Save } from "./business-ui";
 
 function decimals(currency: string) {
@@ -15,7 +15,7 @@ function minorUnits(raw: string, currency: string) {
   return result;
 }
 
-type PracticeRoute = { ok: true; reason: string; reviewerTeam: string; configuredReviewers: number } | { ok: false; reason: string };
+type PracticeRoute = { ok: true; reason: string; reviewerTeam: string; requiredApprovals: number; configuredReviewers: number } | { ok: false; reason: string };
 type PracticeResult = { current: PracticeRoute; draft: PracticeRoute };
 
 function PracticeOutcome({ title, outcome }: { title: string; outcome: PracticeRoute }) {
@@ -25,6 +25,7 @@ function PracticeOutcome({ title, outcome }: { title: string; outcome: PracticeR
     <p>{outcome.reason}</p>
     {outcome.ok && <p>{outcome.configuredReviewers === 0 ? "No reviewers configured for this team." :
       `${outcome.configuredReviewers} configured ${outcome.configuredReviewers === 1 ? "reviewer" : "reviewers"}`}</p>}
+    {outcome.ok && outcome.requiredApprovals === 2 && <p>Two reviewers required</p>}
   </div>;
 }
 
@@ -56,6 +57,7 @@ export function PolicyPractice({ policy, admin, busy, save }: { policy: Business
   const [defaultTeam, setDefaultTeam] = useState(policy.defaultTeam);
   const [financeTeam, setFinanceTeam] = useState(policy.financeTeam);
   const [actionTeams, setActionTeams] = useState(policy.actionTeams ?? {});
+  const [twoReviewerActions, setTwoReviewerActions] = useState(policy.twoReviewerActions ?? []);
   const [sampleCurrency, setSampleCurrency] = useState(policy.currency);
   const [template, setTemplate] = useState<(typeof BUSINESS_TEMPLATES)[number]>(() => BUSINESS_TEMPLATES.find((item) => item.id === "refund") ?? BUSINESS_TEMPLATES[0]);
   const [kind, setKind] = useState<BusinessAction["kind"]>("refund");
@@ -66,6 +68,7 @@ export function PolicyPractice({ policy, admin, busy, save }: { policy: Business
     return {
       refundThresholdMinor: minorUnits(threshold, currency), currency, defaultTeam, financeTeam,
       actionTeams: Object.fromEntries(Object.entries(actionTeams).filter(([, value]) => value !== "")),
+      twoReviewerActions,
     };
   }
   return <>
@@ -90,6 +93,14 @@ export function PolicyPractice({ policy, admin, busy, save }: { policy: Business
             onChange={(event) => setActionTeams({ ...actionTeams, [action]: event.target.value })} />
         </label>)}</div>
         <p>Leave a team blank to use the finance team for invoices or the default team for other actions.</p>
+      </fieldset>
+      <fieldset className="biz-form">
+        <legend>Require two reviewers</legend>
+        <div className="biz-grid">{BUSINESS_ACTION_KINDS.map((action) => <label key={action}>
+          <input type="checkbox" checked={twoReviewerActions.includes(action)} onChange={(event) => setTwoReviewerActions(
+            event.target.checked ? [...twoReviewerActions, action] : twoReviewerActions.filter(kind => kind !== action),
+          )} />{actionNames[action]}
+        </label>)}</div>
       </fieldset>
       {admin && <div><button className="biz-primary">Save policy</button></div>}
       </fieldset>

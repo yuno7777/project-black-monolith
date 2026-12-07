@@ -51,7 +51,7 @@ def exercise(env, logs, port, psql):
     operator_accounts = {
         name: {"token": secrets.token_urlsafe(32), "role": role, "tenant_id": scope}
         for name, role, scope in [
-            ("manager", "admin", tenant), ("finance-reviewer", "analyst", tenant),
+            ("manager", "admin", tenant), ("finance-reviewer", "analyst", tenant), ("finance-peer", "analyst", tenant),
             ("support-reviewer", "analyst", tenant), ("other-manager", "admin", tenant + "-other"),
             ("read-only", "viewer", tenant),
         ]
@@ -79,6 +79,7 @@ def exercise(env, logs, port, psql):
             }]),
             "MONOLITH_BUSINESS_REVIEWERS_JSON": json.dumps([
                 {"tenant": tenant, "actor": "finance-reviewer", "teams": ["finance"]},
+                {"tenant": tenant, "actor": "finance-peer", "teams": ["finance"]},
                 {"tenant": tenant, "actor": "support-reviewer", "teams": ["support"]},
                 {"tenant": tenant + "-other", "actor": "other-manager", "teams": ["finance"]},
             ]),
@@ -133,7 +134,7 @@ def check_workflow(env, psql, api, tenant, agent, tokens, workload, writes):
         require(result["ok"] and result["reviewerTeam"] == team, "Practice routed the threshold incorrectly.")
     rehearsal = {"templateId": "refund", "action": refund, "draftPolicy": {**policy, "refundThresholdMinor": 12500}}
     compare = request(api + "/practice", tokens["read-only"], payload=rehearsal)
-    require(compare["current"]["reviewerTeam"] == "finance" and compare["current"]["configuredReviewers"] == 1
+    require(compare["current"]["reviewerTeam"] == "finance" and compare["current"]["configuredReviewers"] == 2
             and compare["draft"]["reviewerTeam"] == "support" and compare["draft"]["configuredReviewers"] == 1,
             "Rehearsal did not compare the threshold with tenant-specific reviewer counts.")
     uncovered = request(api + "/practice", manager, payload={**rehearsal, "draftPolicy": {**policy, "financeTeam": "missing"}})
@@ -146,8 +147,10 @@ def check_workflow(env, psql, api, tenant, agent, tokens, workload, writes):
     require(all(after[key] == before[key] for key in ("decisions", "policy", "activity")) and not writes,
             "Rehearsal changed policy, decisions, activity, or provider writes.")
 
+    request(api + "/policies", manager, payload={"policy": {**policy, "twoReviewerActions": ["refund"]}})
     key = str(uuid4())
     first = proposal(refund, request_id=key)
+    require(first["required_approvals"] == 2, "The proposal did not capture its approval quorum.")
     require(proposal(refund, request_id=key)["id"] == first["id"], "A proposal retry must return the same decision.")
     proposal({**refund, "amountMinor": 25000}, request_id=key, expected=409)
     review(first, support, expected=403)
@@ -158,22 +161,22 @@ def check_workflow(env, psql, api, tenant, agent, tokens, workload, writes):
     require(not writes, "A rejected review reached the connector.")
 
     check_deadline_escalation(env, psql, api, tenant, tokens, first, writes)
+    first_reviewer, final_reviewer = check_dual_first_approval(env, psql, api, tenant, tokens, first, writes)
 
     def concurrent_review():
-        body = json.dumps({"id": first["id"], "digest": first["digest"], "decision": "approve"}).encode()
-        req = urllib.request.Request(api + "/decisions", body, {"Content-Type": "application/json", **finance})
-        try:
-            response = _opener(use_proxy=False).open(req, timeout=15)
-        except urllib.error.HTTPError as error:
-            response = error
-        with response:
-            return response.status
+        return approval_status(api, tokens[final_reviewer], first, "final")
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         responses = [executor.submit(concurrent_review) for _ in range(2)]
         require(sorted(f.result() for f in responses) == [200, 409], "Concurrent reviews did not resolve once.")
     require(first["id"] == writes[0]["id"], "Receipt does not match approved refund.")
     require([item["action"] for item in writes] == [refund], "Concurrent reviews changed or duplicated the refund.")
+    evidence = request(api + "/cases/evidence?caseId=case-01", tokens["read-only"])
+    confirmed = next(row for row in evidence["decisions"] if row["id"] == first["id"])
+    require(confirmed["first_approved_by"] == first_reviewer and confirmed["reviewer"] == final_reviewer and
+            confirmed["first_approved_at"] and confirmed["status"] == "succeeded",
+            "Evidence did not show both distinct approvals.")
+    check_dual_terminal_paths(env, psql, api, tenant, agent, tokens, policy, refund, proposal, writes)
 
     reply = {"kind": "customer_reply", "afterRefundId": first["id"], "recipient": "customer-12",
              "body": "We confirmed your refund."}
@@ -253,6 +256,85 @@ def check_workflow(env, psql, api, tenant, agent, tokens, workload, writes):
     check_case_handoffs(api, tokens, writes)
     check_history_pages(env, psql, api, tenant, tokens, first["id"], pending["id"], writes)
 
+def approval_status(api, auth, row, stage):
+    body = json.dumps({"id": row["id"], "digest": row["digest"], "decision": "approve", "approvalStage": stage}).encode()
+    req = urllib.request.Request(api + "/decisions", body, {"Content-Type": "application/json", **auth})
+    try:
+        response = _opener(use_proxy=False).open(req, timeout=15)
+    except urllib.error.HTTPError as error:
+        response = error
+    with response:
+        return response.status
+
+
+def check_dual_terminal_paths(env, psql, api, tenant, agent, tokens, policy, refund, proposal, writes):
+    case = "dual-approval-safety-fixture"
+    finance, peer, manager = (tokens[name] for name in ("finance-reviewer", "finance-peer", "manager"))
+    endpoint = api + "/decisions"
+    provider_calls = len(writes)
+
+    def sql(statement):
+        subprocess.run([psql, env["DATABASE_ADMIN_URL"], "-X", "-v", "ON_ERROR_STOP=1", "-c", statement],
+                       env=env, check=True, capture_output=True, timeout=15)
+
+    def final(row):
+        return {"id": row["id"], "digest": row["digest"], "decision": "approve", "approvalStage": "final"}
+
+    removed_session = f"tenant_id='{tenant}' and agent_id='{agent}' and session_id='run'"
+    try:
+        expired, revoked, stale = [proposal(refund, case=case) for _ in range(3)]
+        for row in (expired, revoked, stale):
+            require(approval_status(api, finance, row, "first") == 200, "Could not record the first approval for a safety fixture.")
+        sql(f"update monolith.business_decisions set expires_at=now()-interval '1 second' "
+            f"where tenant_id='{tenant}' and id='{expired['id']}'")
+        require(request(endpoint, peer, payload=final(expired))["decision"]["status"] == "expired",
+                "An expired proposal reached final dispatch.")
+        sql("insert into monolith.revoked_sessions(tenant_id,agent_id,session_id,reason,triggered_by) "
+            f"values ('{tenant}','{agent}','run','approval fixture','test')")
+        require(request(endpoint, peer, payload=final(revoked))["decision"]["status"] == "revoked",
+                "A revoked proposal reached final dispatch.")
+        sql("delete from monolith.revoked_sessions where " + removed_session)
+        request(api + "/policies", manager, payload={"policy": policy})
+        request(endpoint, peer, payload=final(stale), expected=409)
+        require(len(writes) == provider_calls, "An expired, revoked or stale dual approval called the provider.")
+    finally:
+        sql(f"delete from monolith.revoked_sessions where {removed_session};"
+            f"delete from monolith.business_activity a using monolith.business_decisions d "
+            f"where a.tenant_id=d.tenant_id and a.decision_id=d.id and d.tenant_id='{tenant}' and d.case_id='{case}';"
+            f"delete from monolith.business_decisions where tenant_id='{tenant}' and case_id='{case}';"
+            f"delete from monolith.business_cases where tenant_id='{tenant}' and case_id='{case}'")
+
+
+def check_dual_first_approval(env, psql, api, tenant, tokens, decision, writes):
+    direct = subprocess.run(
+        [psql, env["DATABASE_URL"], "-XqAt", "-v", "ON_ERROR_STOP=1", "-c",
+         f"set role monolith_app; set monolith.tenant_id='{tenant}'; "
+         f"update monolith.business_decisions set status='dispatching',reviewer='finance-reviewer',reviewed_at=now() "
+         f"where tenant_id='{tenant}' and id='{decision['id']}'"],
+        env=env, capture_output=True, text=True, timeout=15,
+    )
+    require(direct.returncode != 0 and "business_dispatch_approval_quorum" in direct.stderr,
+            "The database did not refuse an approval without quorum.")
+    reviewers = ("finance-reviewer", "finance-peer")
+    require(approval_status(api, tokens[reviewers[0]], decision, "final") == 409,
+            "A final-stage request was accepted before the first approval.")
+    provider_calls = len(writes)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        statuses = list(executor.map(lambda name: approval_status(api, tokens[name], decision, "first"), reviewers))
+    require(sorted(statuses) == [200, 409], "Two first-stage requests did not produce exactly one approval.")
+    first_reviewer = reviewers[statuses.index(200)]
+    final_reviewer = reviewers[statuses.index(409)]
+    record = request(api + f"?view=decisions&id={decision['id']}", tokens["read-only"])["decisions"][0]
+    require(record["status"] == "pending" and record["first_approved_by"] == first_reviewer and
+            record["reviewer"] is None and record["digest"] == decision["digest"] and len(writes) == provider_calls,
+            "The first approval altered or dispatched the pending action.")
+    require(approval_status(api, tokens[first_reviewer], decision, "final") == 409,
+            "A reviewer could approve the same proposal twice.")
+    require(approval_status(api, tokens[final_reviewer], decision, "first") == 409,
+            "A stale first-approval request was treated as a final approval.")
+    return first_reviewer, final_reviewer
+
+
 def check_deadline_escalation(env, psql, api, tenant, tokens, decision, writes):
     subprocess.run(
         [psql, env["DATABASE_ADMIN_URL"], "-X", "-v", "ON_ERROR_STOP=1", "-c",
@@ -307,7 +389,7 @@ def check_case_handoffs(api, tokens, writes):
     provider_calls = len(writes)
     request(options, finance, expected=409)
     request(assignment, finance, payload={"operation": "claim", "caseId": "case-02"})
-    require(request(options, finance) == {"assignee": "finance-reviewer", "recipients": ["support-reviewer"]},
+    require(request(options, finance) == {"assignee": "finance-reviewer", "recipients": ["finance-peer", "support-reviewer"]},
             "Case handoff choices included an ineligible operator.")
     request(options, support, expected=403)
     request(options, tokens["read-only"], expected=403)

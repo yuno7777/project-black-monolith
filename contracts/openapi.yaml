@@ -376,6 +376,34 @@ paths:
             Cache-Control:
               schema: { type: string, const: "private, no-store" }
         "422": { description: The view, filters, or pagination cursor is invalid. }
+  /api/business/decisions:
+    post:
+      operationId: reviewBusinessDecision
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, digest, decision]
+              additionalProperties: false
+              properties:
+                id: { type: string, format: uuid }
+                digest: { type: string, pattern: '^[a-f0-9]{64}$' }
+                decision: { type: string, enum: [approve, deny, request_changes, confirm, not_applied] }
+                note: { type: string, maxLength: 1000 }
+                approvalStage:
+                  type: string
+                  enum: [first, final]
+                  description: Required for an approve request on a two-reviewer proposal. Omit for all other reviews.
+      responses:
+        "200": { description: The recorded decision. A first approval on a two-reviewer proposal returns pending status. }
+        "403": { description: The operator lacks permission to review the proposal. }
+        "404": { description: The proposal was not found in the operator's tenant. }
+        "409": { description: The proposal, review stage, or reviewer does not match the current approval requirements. }
+        "422": { description: The review request is invalid. }
   /api/business/decisions/escalation:
     post:
       operationId: escalateBusinessDeadline
