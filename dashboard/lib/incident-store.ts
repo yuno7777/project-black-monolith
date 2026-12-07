@@ -47,6 +47,7 @@ export function circuitBreakerMinLayers(): number {
 }
 
 export class IncidentInputError extends Error {}
+export class WorkloadSessionRetiredError extends Error {}
 
 // --- In-memory fallback stores for unit tests when DATABASE_URL is unset ----
 
@@ -627,6 +628,10 @@ export async function restoreSession(
 
   return withTenantDb(cleanTenant, async (db) => {
     await lockSession(db, cleanTenant, cleanAgent, cleanSession);
+    const retired = await db.query(`select 1 from monolith.revoked_sessions
+      where tenant_id=$1 and agent_id=$2 and session_id=$3 and retired_at is not null`,
+    [cleanTenant, cleanAgent, cleanSession]);
+    if (retired.rowCount) throw new WorkloadSessionRetiredError("this workload session was permanently retired");
     const paused = await db.query(
       "select 1 from monolith.agent_incident_pauses where tenant_id=$1 and agent_id=$2 and resumed_at is null",
       [cleanTenant, cleanAgent],

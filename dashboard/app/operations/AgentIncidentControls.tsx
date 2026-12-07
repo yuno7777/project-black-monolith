@@ -9,7 +9,8 @@ type Evidence = {
   agent_id: string;
   paused: boolean;
   pauses: Array<{ id: string; paused_by: string; paused_at: string; reason: string; resumed_at: string | null; resumed_by: string | null }>;
-  revoked_sessions: Array<{ session_id: string }>;
+  revoked_sessions: Array<{ session_id: string; retired_at: string | null; retired_by: string | null; retirement_reason: string | null }>;
+  workload_sessions: Array<{ session_id: string; active_credentials: number; expires_at: string | null; state: string }>;
   source_scope: { available: false } | { available: true; sources: string[]; truncated: boolean };
   github_actions: Action[];
   business_actions: Action[];
@@ -27,6 +28,8 @@ export default function AgentIncidentControls() {
   const [agent, setAgent] = useState("");
   const [evidence, setEvidence] = useState<Evidence | null>(null);
   const [reason, setReason] = useState("");
+  const [retiring, setRetiring] = useState("");
+  const [retirementReason, setRetirementReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -35,6 +38,8 @@ export default function AgentIncidentControls() {
     setEvidence(null);
     setError("");
     setReason("");
+    setRetiring("");
+    setRetirementReason("");
     try {
       setEvidence(await readAgent(agent.trim()));
     } catch (failure) {
@@ -44,7 +49,7 @@ export default function AgentIncidentControls() {
     }
   }
 
-  async function change(operation: "pause" | "resume") {
+  async function change(operation: "pause" | "resume" | "retire_session") {
     if (!evidence) return;
     setBusy(true);
     setError("");
@@ -54,11 +59,14 @@ export default function AgentIncidentControls() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           agent: evidence.agent_id, operation, ...(operation === "pause" ? { reason } : {}),
+          ...(operation === "retire_session" ? { session: retiring, reason: retirementReason } : {}),
         }),
       });
       if (!response.ok) throw new Error((await response.json()).error || "Could not update the agent.");
       setEvidence(await readAgent(evidence.agent_id));
       setReason("");
+      setRetiring("");
+      setRetirementReason("");
     } catch (failure) {
       setError((failure as Error).message);
     } finally {
@@ -94,7 +102,9 @@ export default function AgentIncidentControls() {
               : "Source scope is unavailable."}</p>
           </details>
           <details open><summary>Revoked sessions ({evidence.revoked_sessions.length})</summary>
-            <p>{evidence.revoked_sessions.map(row => row.session_id).join(", ") || "No revoked sessions"}</p>
+            {evidence.revoked_sessions.length ? <ul>{evidence.revoked_sessions.map(row => <li key={row.session_id}>
+              {row.session_id}{row.retired_at && <span> · Retired by {row.retired_by} · {row.retirement_reason}</span>}
+            </li>)}</ul> : <p>No revoked sessions</p>}
           </details>
           <details><summary>Recent actions ({evidence.github_actions.length + evidence.business_actions.length})</summary>
             <ul>{[...evidence.github_actions, ...evidence.business_actions].map(row => <li key={row.id}>
@@ -111,6 +121,26 @@ export default function AgentIncidentControls() {
             </li>)}</ul>
           </details>
         </div>
+        <section aria-label="Workload credentials">
+          <h3>Workload credentials</h3>
+          {evidence.workload_sessions.length ? <ul>{evidence.workload_sessions.map(session => <li key={session.session_id}>
+            {session.session_id} · {session.state} · {session.active_credentials} configured credentials within their validity period
+            {session.expires_at && <span> · Last expiry {new Date(session.expires_at).toLocaleString()}</span>}
+          </li>)}</ul> : <p>No configured workload sessions</p>}
+          {evidence.workload_sessions.some((session) => session.state !== "retired") && <form onSubmit={(event) => {
+            event.preventDefault();
+            void change("retire_session");
+          }}>
+            <label>Session to retire<select value={retiring} onChange={(event) => setRetiring(event.target.value)} required>
+              <option value="">Choose a session</option>
+              {evidence.workload_sessions.filter((session) => session.state !== "retired").map(session =>
+                <option key={session.session_id}>{session.session_id}</option>)}
+            </select></label>
+            <label>Retirement reason<input required maxLength={256} value={retirementReason}
+              onChange={(event) => setRetirementReason(event.target.value)} /></label>
+            <button className="ghost-btn" disabled={busy || !retiring || !retirementReason.trim()}>Permanently retire session</button>
+          </form>}
+        </section>
       </>}
     </div>
   </section>;

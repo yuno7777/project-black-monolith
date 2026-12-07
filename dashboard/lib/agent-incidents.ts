@@ -1,7 +1,7 @@
 import type { PoolClient } from "pg";
 import { withTenantDb } from "@/lib/db";
-import { configuredWorkloadSessions } from "@/lib/github-triage";
-import { lockAgent } from "@/lib/incident-store";
+import { configuredWorkloadInventory, configuredWorkloadSessions, TriageError } from "@/lib/github-triage";
+import { lockAgent, lockSession } from "@/lib/incident-store";
 import { moduleAdminToken, vectorAnchorUrl } from "@/lib/onboarding-store";
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -70,6 +70,31 @@ export function resumeAgent(tenant: string, agent: string, actor: string) {
   });
 }
 
+type RetiredSession = {
+  session_id: string; retired_at: string; retired_by: string; retirement_reason: string;
+};
+
+export function retireWorkloadSession(tenant: string, agent: string, session: string, actor: string, reason: string) {
+  return withTenantDb(tenant, async (db) => {
+    await lockSession(db, tenant, agent, session);
+    const { rows: [prior] } = await db.query<RetiredSession>(`select session_id,retired_at,retired_by,retirement_reason
+      from monolith.revoked_sessions where tenant_id=$1 and agent_id=$2 and session_id=$3`, [tenant, agent, session]);
+    if (prior?.retired_at) return prior;
+    if (!prior && !configuredWorkloadSessions(tenant, agent).includes(session)) {
+      throw new TriageError(404, "workload session was not found for this tenant and agent");
+    }
+    const { rows: [retired] } = await db.query<RetiredSession>(`insert into monolith.revoked_sessions
+        (tenant_id,agent_id,session_id,reason,triggered_by,retired_at,retired_by,retirement_reason)
+      values ($1,$2,$3,$5,$4,clock_timestamp(),$4,$5)
+      on conflict (tenant_id,agent_id,session_id) do update set
+        revoked_at=case when monolith.revoked_sessions.restored_at is null
+          then monolith.revoked_sessions.revoked_at else clock_timestamp() end,
+        restored_at=null,retired_at=excluded.retired_at,retired_by=excluded.retired_by,retirement_reason=excluded.retirement_reason
+      returning session_id,retired_at,retired_by,retirement_reason`, [tenant, agent, session, actor, reason]);
+    return retired;
+  });
+}
+
 async function sourceScope(tenant: string, agent: string) {
   const url = vectorAnchorUrl("/admin/source-access");
   const token = moduleAdminToken();
@@ -96,9 +121,18 @@ async function incidentRows(tenant: string, agent: string) {
     const params = [tenant, agent];
     const pauses = await db.query<Pause>(`select * from monolith.agent_incident_pauses
       where tenant_id=$1 and agent_id=$2 order by paused_at desc limit 25`, params);
-    const revoked = await db.query<{ session_id: string; revoked_at: string; triggered_by: string }>(
-      `select session_id,revoked_at,triggered_by from monolith.revoked_sessions
+    const revoked = await db.query<{
+      session_id: string; revoked_at: string; triggered_by: string;
+      retired_at: string | null; retired_by: string | null; retirement_reason: string | null;
+    }>(
+      `select session_id,revoked_at,triggered_by,retired_at,retired_by,retirement_reason from monolith.revoked_sessions
        where tenant_id=$1 and agent_id=$2 and restored_at is null order by revoked_at desc limit 100`, params);
+    const workloadSessions = configuredWorkloadInventory(tenant, agent);
+    const configuredRevocations = await db.query<{session_id: string; retired_at: string | null}>(
+      `select session_id,retired_at from monolith.revoked_sessions
+       where tenant_id=$1 and agent_id=$2 and restored_at is null and session_id=any($3::text[])`,
+      [...params, workloadSessions.map((session) => session.session_id)]);
+    const knownRevocations = new Map(configuredRevocations.rows.map((row) => [row.session_id, row]));
     const github = await db.query(`select id,session_id,issue,repository,kind,status,reviewer,created_at
       from monolith.github_triage_actions where tenant_id=$1 and agent_id=$2 order by created_at desc limit 50`, params);
     const business = await db.query(`select id,session_id,case_id,action->>'kind' as kind,status,reviewer,created_at
@@ -107,7 +141,14 @@ async function incidentRows(tenant: string, agent: string) {
       from monolith.security_events where tenant_id=$1 and agent_id=$2 order by received_at desc limit 50`, params);
     return {
       paused: pauses.rows.some((pause) => pause.resumed_at === null),
-      pauses: pauses.rows, revoked_sessions: revoked.rows, github_actions: github.rows,
+      pauses: pauses.rows, revoked_sessions: revoked.rows,
+      workload_sessions: workloadSessions.map((session) => {
+        const revokedSession = knownRevocations.get(session.session_id);
+        return { ...session, state: revokedSession?.retired_at ? "retired" :
+          revokedSession || pauses.rows.some((pause) => pause.resumed_at === null) ? "revoked" :
+            session.active_credentials ? "active" : "expired" };
+      }),
+      github_actions: github.rows,
       business_actions: business.rows, events: events.rows,
     };
   });

@@ -6,7 +6,7 @@ import { GET as downloadEvidence, POST as review } from "../app/api/github/triag
 import { GET as list, POST as propose } from "../app/api/github/triage/route";
 import { GET as read } from "../app/api/github/issues/[issue]/route";
 import { getDb } from "../lib/db";
-import { actionDigest, githubAction, issueNumber } from "../lib/github-triage";
+import { actionDigest, configuredWorkloadInventory, githubAction, githubWorkload, issueNumber, TriageError } from "../lib/github-triage";
 
 test("issue and action validation preserve exact approved bytes", () => {
   assert.equal(issueNumber(1), 1);
@@ -19,6 +19,30 @@ test("issue and action validation preserve exact approved bytes", () => {
   assert.equal(action.value, " Reply\n");
   assert.notEqual(digest, actionDigest(workload, "test/issues", 2, action));
   assert.notEqual(digest, actionDigest(workload, "test/issues", 1, { ...action, value: "Reply" }));
+});
+
+test("workload credential expiry denies only the expired credential and inventory redacts digests", (t) => {
+  const tenant = process.env.MONOLITH_TENANT_ID || "default";
+  const oldToken = "expired-token-fixture-for-local-test";
+  const newToken = "current-token-fixture-for-local-test";
+  const key = "MONOLITH_WORKLOAD_GRANTS_JSON";
+  const previous = process.env[key];
+  t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+  const now = Math.floor(Date.now() / 1000);
+  const grants = [[oldToken, now], [newToken, now + 3600]].map(([token, expires_at]) => ({
+    agent_id: "worker", session_id: "rotation",
+    token_sha256: createHash("sha256").update(String(token)).digest("hex"), expires_at,
+  }));
+  process.env[key] = JSON.stringify(grants);
+  const request = (token: string) => new Request("https://fixture.test", { headers: { "x-monolith-workload-token": token } });
+  assert.throws(() => githubWorkload(request(oldToken), tenant), (error) => error instanceof TriageError && error.status === 401);
+  assert.equal(githubWorkload(request(newToken), tenant).session, "rotation");
+  assert.deepEqual(configuredWorkloadInventory(tenant, "worker"), [{
+    session_id: "rotation", expires_at: new Date((now + 3600) * 1000).toISOString(), active_credentials: 1,
+  }]);
+  assert.deepEqual(configuredWorkloadInventory(tenant + "-other", "worker"), []);
+  process.env[key] = JSON.stringify([{ ...grants[0], expires_at: null }]);
+  assert.throws(() => githubWorkload(request(oldToken), tenant), (error) => error instanceof TriageError && error.status === 503);
 });
 
 test("PostgreSQL-backed triage sends each approved action once", {

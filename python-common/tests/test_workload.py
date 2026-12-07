@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 
 import pytest
 from monolith_events.workload import WORKLOAD_HEADER, WorkloadDenied, authorize_workload
@@ -71,3 +72,23 @@ def test_invalid_configuration_fails_closed(monkeypatch):
     with pytest.raises(WorkloadDenied) as raised:
         authorize({WORKLOAD_HEADER: TOKEN})
     assert raised.value.status == 503
+
+
+@pytest.mark.usefixtures("grant")
+@pytest.mark.parametrize(("expiry", "status"), [
+    (100, 401), (99, 401), (101, None), (101.0, None), (101.5, 503), (True, 503), (None, 503),
+])
+def test_bounded_expiry_is_checked_before_revocation_lookup(monkeypatch, expiry, status):
+    entry = json.loads(os.environ["MONOLITH_WORKLOAD_GRANTS_JSON"])[0]
+    monkeypatch.setenv("MONOLITH_WORKLOAD_GRANTS_JSON", json.dumps([{**entry, "expires_at": expiry}]))
+    monkeypatch.setattr("monolith_events.workload.time.time", lambda: 100)
+    checked = []
+    monkeypatch.setattr("monolith_events.workload._check_revocation", lambda **scope: checked.append(scope))
+    if status:
+        with pytest.raises(WorkloadDenied) as raised:
+            authorize({WORKLOAD_HEADER: TOKEN})
+        assert raised.value.status == status
+        assert not checked
+    else:
+        assert authorize({WORKLOAD_HEADER: TOKEN}).workload_authenticated
+        assert len(checked) == 1

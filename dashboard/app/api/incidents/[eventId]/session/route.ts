@@ -5,6 +5,7 @@
 
 import {
   IncidentInputError,
+  WorkloadSessionRetiredError,
   restoreSession,
   revokeSession,
   sessionForEvent,
@@ -119,6 +120,9 @@ export async function DELETE(req: Request, context: { params: Promise<{ eventId:
     const updated = await sessionForEvent(eventId, identity.tenant_id);
     return Response.json({ session: updated });
   } catch (error) {
+    if (error instanceof WorkloadSessionRetiredError) {
+      return Response.json({ error: error.message }, { status: 409 });
+    }
     if (error instanceof IncidentInputError) {
       return Response.json({ error: error.message }, { status: 422 });
     }

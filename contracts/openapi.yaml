@@ -948,9 +948,18 @@ paths:
                   properties:
                     agent: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }
                     operation: { const: resume }
+                - type: object
+                  required: [agent, operation, session, reason]
+                  additionalProperties: false
+                  properties:
+                    agent: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }
+                    operation: { const: retire_session }
+                    session: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }
+                    reason: { type: string, minLength: 1, maxLength: 512 }
       responses:
-        "200": { description: Pause or resume recorded for the agent. }
+        "200": { description: Pause, resume, or permanent session retirement recorded for the agent. }
         "403": { description: An authenticated admin is required. }
+        "404": { description: The workload session was not found for the tenant and agent. }
   /api/sessions/revoked:
     get:
       operationId: readSessionRevocation
@@ -1061,6 +1070,7 @@ paths:
                 required: ["session"]
                 properties:
                   session: { "type": "object" }
+        "409": { description: A permanently retired workload session cannot be restored. }
   /api/benchmarks:
     post:
       operationId: uploadBenchmarkRun

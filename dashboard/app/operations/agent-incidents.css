@@ -18,7 +18,7 @@
   max-width: 26rem;
 }
 
-.agent-incident-body input {
+.agent-incident-body :is(input, select) {
   background: var(--card-2);
   color: var(--ink);
   border: 1px solid var(--line-strong);
@@ -35,3 +35,4 @@
 }
 
 .agent-incident-details summary { cursor: pointer; }
+.agent-incident-body section { min-width: 0; overflow-wrap: anywhere; }

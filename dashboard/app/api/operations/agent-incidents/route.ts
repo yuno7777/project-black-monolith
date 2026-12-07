@@ -1,4 +1,4 @@
-import { pauseAgent, readAgentIncident, resumeAgent, validIncidentAgent } from "@/lib/agent-incidents";
+import { pauseAgent, readAgentIncident, resumeAgent, retireWorkloadSession, validIncidentAgent } from "@/lib/agent-incidents";
 import { TriageError } from "@/lib/github-triage";
 import { jsonBodyError, readJsonBody } from "@/lib/request-body";
 import { requireOperator } from "@/lib/route-auth";
@@ -52,7 +52,14 @@ export async function POST(req: Request) {
       const pause = await resumeAgent(identity.tenant_id, body.agent, identity.actor);
       return Response.json({ pause });
     }
-    return Response.json({ error: "specify an agent and a pause reason or resume operation" }, { status: 422 });
+    if (body && body.operation === "retire_session" && Object.keys(body).length === 4 &&
+        validIncidentAgent(body.agent) && validIncidentAgent(body.session) &&
+        typeof body.reason === "string" && body.reason.trim() && !body.reason.includes("\0") &&
+        Buffer.byteLength(body.reason.trim(), "utf8") <= 512) {
+      const retired = await retireWorkloadSession(identity.tenant_id, body.agent, body.session, identity.actor, body.reason.trim());
+      return Response.json({ retired });
+    }
+    return Response.json({ error: "specify a valid agent pause, resume, or session retirement" }, { status: 422 });
   } catch (error) {
     return jsonBodyError(error) ?? unavailable(error);
   }
