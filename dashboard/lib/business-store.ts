@@ -6,6 +6,7 @@ import {
   type BusinessAction, type BusinessActionKind, type BusinessPolicy, type BusinessTemplateId,
 } from "@/lib/business-policy";
 import { businessAssignmentRoster, usesZendeskConnector, zendeskWorkloadTicket } from "@/lib/business-connector";
+import { rehearseBusinessHistory, type HistoricalProposal, type HistoricalRehearsal } from "@/lib/business-history-rehearsal";
 import { withTenantDb } from "@/lib/db";
 import { TriageError, type Workload } from "@/lib/github-triage";
 import { lockSession, sessionRevokedIn } from "@/lib/incident-store";
@@ -270,6 +271,24 @@ export function proposeBusinessAction(workload: Workload, input: BusinessProposa
 
 export function readBusinessPolicy(tenant: string) {
   return withTenantDb(tenant, db => currentPolicy(db, tenant));
+}
+
+export function historicalBusinessRehearsal(tenant: string, draft: BusinessPolicy, reviewerCounts: ReadonlyMap<string, number>,
+  days: number, limit: number): Promise<HistoricalRehearsal> {
+  if (!Number.isInteger(days) || days < 1 || days > 90 || !Number.isInteger(limit) || limit < 1 || limit > 50) {
+    throw new TriageError(422, "history requires up to 90 days and up to 50 proposals");
+  }
+  return withTenantDb(tenant, async db => {
+    await lockConfig(db, tenant);
+    const current = await currentPolicy(db, tenant);
+    const { rows } = await db.query<HistoricalProposal>(
+      `select id, case_id, agent_id, template_id, action, created_at
+        from monolith.business_decisions
+        where tenant_id=$1 and created_at between statement_timestamp()-make_interval(days=>$2) and statement_timestamp()
+        order by created_at desc,id desc limit $3`, [tenant, days, limit],
+    );
+    return { ...rehearseBusinessHistory(rows, current, draft, reviewerCounts), days, limit };
+  });
 }
 
 export function practiceBusinessAction(workload: Workload, input: {templateId: BusinessTemplateId; action: BusinessAction}) {

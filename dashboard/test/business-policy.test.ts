@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { rehearseBusinessHistory } from "../lib/business-history-rehearsal";
 import {
   BUSINESS_TEMPLATES,
   BusinessPolicyError,
@@ -94,4 +95,25 @@ test("two-reviewer policy validates and canonicalizes selected action kinds", ()
   for (const twoReviewerActions of ["refund", ["refund", "refund"], ["unknown"], [null]]) {
     assert.throws(() => parseBusinessPolicy({ ...policy, twoReviewerActions }), BusinessPolicyError);
   }
+});
+
+test("historical rehearsal reports policy impact without returning proposal payloads", () => {
+  const draft = parseBusinessPolicy({ ...policy, currency: "EUR", defaultTeam: "uncovered",
+    twoReviewerActions: ["customer_reply"] });
+  const proposals = [
+    { action: refund, template_id: "refund" },
+    { action: { ...refund, currency: "EUR" }, template_id: "refund" },
+    { action: reply, template_id: "support" },
+    { action: { kind: "legacy" }, template_id: "support" },
+  ].map((row, index) => ({ ...row, id: String(index), case_id: "fixture-case",
+    agent_id: index === 3 ? "legacy-agent" : "active-agent", created_at: new Date("2026-12-01T00:00:00Z") }));
+  const result = rehearseBusinessHistory(proposals, policy, draft, new Map([["support", 1]]));
+  assert.deepEqual(result.summary, {
+    sampled: 4, changed: 3, teamChanged: 1, approvalsChanged: 1,
+    newlyBlocked: 1, newlyAllowed: 1, draftCoverageGaps: 2, unavailable: 1,
+  });
+  assert.deepEqual(result.affectedAgents, ["active-agent"]);
+  assert.deepEqual(result.rows.map(row => row.available ? row.changes : null),
+    [["blocked"], ["allowed"], ["reviewer_team", "approval_count"], null]);
+  assert.doesNotMatch(JSON.stringify(result), /order-5|original-payment-5|customer-5|Thank you/);
 });

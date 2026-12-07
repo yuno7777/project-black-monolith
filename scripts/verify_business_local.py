@@ -254,7 +254,45 @@ def check_workflow(env, psql, api, tenant, agent, tokens, workload, writes):
         require(result.stdout.strip() == str(count), "Restricted database role failed tenant isolation check.")
 
     check_case_handoffs(api, tokens, writes)
+    check_historical_rehearsal(env, psql, api, tenant, tokens, policy, pending["id"], writes)
     check_history_pages(env, psql, api, tenant, tokens, first["id"], pending["id"], writes)
+
+def check_historical_rehearsal(env, psql, api, tenant, tokens, policy, old_id, writes):
+    subprocess.run(
+        [psql, env["DATABASE_ADMIN_URL"], "-X", "-v", "ON_ERROR_STOP=1", "-c",
+         f"update monolith.business_decisions set created_at=now()-interval '8 days' "
+         f"where tenant_id='{tenant}' and id='{old_id}'"],
+        env=env, check=True, capture_output=True, timeout=15,
+    )
+    viewer = tokens["read-only"]
+    endpoint = api + "/practice/history"
+    draft = {**policy, "refundThresholdMinor": 12500, "defaultTeam": "supervisors",
+             "twoReviewerActions": ["customer_reply"]}
+    payload = {"draftPolicy": draft, "days": 30, "limit": 25}
+    before = request(api, viewer)
+    provider_calls = len(writes)
+    current = request(endpoint, viewer, payload=payload)
+    summary = current["summary"]
+    require(summary["sampled"] == summary["changed"] == summary["teamChanged"] == 6 and
+            summary["approvalsChanged"] == 3 and summary["draftCoverageGaps"] == 6 and
+            current["affectedAgents"] == ["returns-assistant"], "Historical policy impact did not match recorded proposals.")
+    require(all("action" not in row and "digest" not in row for row in current["rows"]) and
+            "customer-payment-12" not in json.dumps(current) and
+            "We confirmed your refund." not in json.dumps(current), "Rehearsal returned proposal content.")
+    recent = request(endpoint, viewer, payload={**payload, "days": 7})
+    limited = request(endpoint, viewer, payload={**payload, "limit": 1})
+    require(recent["summary"]["sampled"] == 5 and old_id not in [row["id"] for row in recent["rows"]] and
+            [row["id"] for row in limited["rows"]] == [current["rows"][0]["id"]],
+            "Rehearsal ignored the requested window or limit.")
+    blocked = request(endpoint, viewer, payload={**payload, "draftPolicy": {**policy, "currency": "EUR"}})
+    require(blocked["summary"]["newlyBlocked"] == 3, "Rehearsal did not identify refunds blocked by the draft.")
+    foreign = request(endpoint, tokens["other-manager"], payload=payload)
+    require(foreign["summary"]["sampled"] == 0 and not foreign["rows"], "Rehearsal disclosed another tenant's proposals.")
+    request(endpoint, {}, payload=payload, expected=401)
+    for invalid in ({"days": 91}, {"limit": 51}, {"limit": 1.5}, {"draftPolicy": {"refundThresholdMinor": 1}}):
+        request(endpoint, viewer, payload={**payload, **invalid}, expected=422)
+    require(request(api, viewer) == before and len(writes) == provider_calls,
+            "Historical rehearsal changed workspace state or called a provider.")
 
 def approval_status(api, auth, row, stage):
     body = json.dumps({"id": row["id"], "digest": row["digest"], "decision": "approve", "approvalStage": stage}).encode()

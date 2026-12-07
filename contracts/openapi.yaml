@@ -376,6 +376,43 @@ paths:
             Cache-Control:
               schema: { type: string, const: "private, no-store" }
         "422": { description: The view, filters, or pagination cursor is invalid. }
+  /api/business/practice/history:
+    post:
+      operationId: rehearseBusinessPolicyHistory
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [draftPolicy]
+              additionalProperties: false
+              properties:
+                draftPolicy:
+                  type: object
+                  description: Business approval policy with routing, refund thresholds, and optional two-reviewer action kinds.
+                days: { type: integer, minimum: 1, maximum: 90, default: 30 }
+                limit: { type: integer, minimum: 1, maximum: 50, default: 25 }
+      responses:
+        "200":
+          description: Read-only routing comparison for the tenant's newest proposals in the selected window. Returns summary counts, affected agents, and redacted proposal metadata.
+          headers:
+            Cache-Control:
+              schema: { type: string, const: "private, no-store" }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [days, limit, summary, affectedAgents, rows]
+                properties:
+                  days: { type: integer }
+                  limit: { type: integer }
+                  summary: { type: object, additionalProperties: { type: integer, minimum: 0 } }
+                  affectedAgents: { type: array, maxItems: 50, items: { type: string } }
+                  rows: { type: array, maxItems: 50, items: { type: object } }
+        "422": { description: The draft policy, history window, or sample size is invalid. }
   /api/business/decisions:
     post:
       operationId: reviewBusinessDecision

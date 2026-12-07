@@ -196,6 +196,14 @@ API clients submit `approvalStage: "first"` or `approvalStage: "final"`
 with `decision: "approve"` on proposals whose `required_approvals` is 2.
 A stale stage returns HTTP 409 and the client can reload the decision.
 
+Use **Rehearse recent history** in **Policies & practice** to compare
+your draft against up to 50 proposals from a selected time window. The
+results show changes to teams, approval counts, blocked actions, and
+reviewer coverage. Each row identifies the case and agent with its current
+and draft routing. Rehearsal uses today's reviewer configuration and
+excludes proposal content from the results. Select **Save policy** separately
+when you are ready to apply the changes.
+
 In **Activity & reports**, open **Awaiting review** to find pending work,
 **Past deadline** to see missed approvals, and **Uncertain outcome** for
 sends awaiting provider reconciliation. The report also counts denials,

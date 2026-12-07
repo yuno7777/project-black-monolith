@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { BUSINESS_ACTION_KINDS, BUSINESS_ACTION_TEAM_OVERRIDES, BUSINESS_CURRENCIES, BUSINESS_TEMPLATES, ZENDESK_STATUS_ORIGINS, ZENDESK_STATUS_TARGETS, type BusinessAction, type BusinessPolicy } from "@/lib/business-policy";
+import type { HistoricalRehearsal } from "@/lib/business-history-rehearsal";
 import { actionNames, businessRequest, decimalAmount, type Save } from "./business-ui";
+import { HistoricalRehearsalResults } from "./HistoricalRehearsal";
 
 function decimals(currency: string) {
   return new Intl.NumberFormat("en", { style: "currency", currency }).resolvedOptions().maximumFractionDigits ?? 2;
@@ -62,6 +64,9 @@ export function PolicyPractice({ policy, admin, busy, save }: { policy: Business
   const [template, setTemplate] = useState<(typeof BUSINESS_TEMPLATES)[number]>(() => BUSINESS_TEMPLATES.find((item) => item.id === "refund") ?? BUSINESS_TEMPLATES[0]);
   const [kind, setKind] = useState<BusinessAction["kind"]>("refund");
   const [result, setResult] = useState<PracticeResult | null>(null);
+  const [history, setHistory] = useState<HistoricalRehearsal | null>(null);
+  const [historyDays, setHistoryDays] = useState(30);
+  const [historyLimit, setHistoryLimit] = useState(25);
   const [error, setError] = useState("");
   const [running, setRunning] = useState(false);
   function draft() {
@@ -71,8 +76,17 @@ export function PolicyPractice({ policy, admin, busy, save }: { policy: Business
       twoReviewerActions,
     };
   }
+  async function compareHistory() {
+    setRunning(true); setError(""); setHistory(null);
+    try {
+      setHistory(await businessRequest<HistoricalRehearsal>("/practice/history", {
+        draftPolicy: draft(), days: historyDays, limit: historyLimit,
+      }));
+    } catch (failure) { setError((failure as Error).message); }
+    finally { setRunning(false); }
+  }
   return <>
-    <form className="biz-panel biz-form" onChange={() => setResult(null)} onSubmit={async (event) => {
+    <form className="biz-panel biz-form" onChange={() => { setResult(null); setHistory(null); }} onSubmit={async (event) => {
       event.preventDefault();
       try { setError(""); await save("/policies", { policy: draft() }, "Approval policy saved."); }
       catch (failure) { setError((failure as Error).message); }
@@ -104,6 +118,22 @@ export function PolicyPractice({ policy, admin, busy, save }: { policy: Business
       </fieldset>
       {admin && <div><button className="biz-primary">Save policy</button></div>}
       </fieldset>
+    </form>
+    <form className="biz-panel biz-form" onSubmit={(event) => { event.preventDefault(); void compareHistory(); }}>
+      <h2>Rehearse recent history</h2>
+      <p>Compare the active policy and your draft against recent proposals using today&apos;s reviewer configuration.</p>
+      <fieldset disabled={busy || running} className="biz-form">
+        <div className="biz-grid">
+          <label>History window<select aria-label="History window" value={historyDays} onChange={event => { setHistoryDays(Number(event.target.value)); setHistory(null); }}>
+            {[7, 30, 90].map(days => <option key={days} value={days}>Last {days} days</option>)}
+          </select></label>
+          <label>Sample size<select aria-label="Sample size" value={historyLimit} onChange={event => { setHistoryLimit(Number(event.target.value)); setHistory(null); }}>
+            {[10, 25, 50].map(limit => <option key={limit} value={limit}>{limit} proposals</option>)}
+          </select></label>
+        </div>
+        <div><button className="ghost-btn">Compare history</button></div>
+      </fieldset>
+      {history && <HistoricalRehearsalResults result={history} />}
     </form>
     <form className="biz-panel biz-form" onChange={() => setResult(null)} onSubmit={async (event) => {
       event.preventDefault();
