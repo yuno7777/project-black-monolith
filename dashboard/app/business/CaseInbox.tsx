@@ -56,8 +56,11 @@ function CaseHistory({ caseId, operator, revision, busy, save, close }: {
     {!result && <p role="status">Loading decision history…</p>}
     {result?.error && <p role="alert" className="ops-error">{result.error}</p>}
     {result?.data?.decisions.length === 0 && <p className="biz-empty">No decisions on this page.</p>}
-    {result?.data?.decisions.map((item) => <DecisionReview key={item.id + item.status}
-      item={item} busy={busy} save={save} canReview={operator.role !== "viewer" && operator.teams.includes(item.reviewer_team)} />)}
+    {result?.data?.decisions.map((item) => {
+      const canReview = operator.role !== "viewer" && operator.teams.includes(item.reviewer_team);
+      return <DecisionReview key={item.id + item.status} item={item} busy={busy} save={save}
+        canReview={canReview} canEscalate={canReview || operator.role === "admin"} />;
+    })}
     <Pager cursors={cursors} setCursors={setCursors} next={result?.data?.next} disabled={busy || !result} />
     {result?.data?.activity.length ? <section className="biz-panel">
       <h3>Recent case activity</h3>

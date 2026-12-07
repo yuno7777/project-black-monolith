@@ -358,7 +358,7 @@ paths:
           schema: { type: string, format: uuid }
         - name: status
           in: query
-          schema: { type: string, enum: [pending, dispatching, denied, changes_requested, succeeded, failed, uncertain, expired, stale, revoked, needs_review] }
+          schema: { type: string, enum: [pending, dispatching, denied, changes_requested, succeeded, failed, uncertain, expired, stale, revoked, needs_review, due_soon, escalated] }
         - name: id
           in: query
           schema: { type: string, format: uuid }
@@ -376,6 +376,29 @@ paths:
             Cache-Control:
               schema: { type: string, const: "private, no-store" }
         "422": { description: The view, filters, or pagination cursor is invalid. }
+  /api/business/decisions/escalation:
+    post:
+      operationId: escalateBusinessDeadline
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, digest, note]
+              additionalProperties: false
+              properties:
+                id: { type: string, format: uuid }
+                digest: { type: string, pattern: '^[a-f0-9]{64}$' }
+                note: { type: string, minLength: 1, maxLength: 1000 }
+      responses:
+        "200": { description: The pending decision with recorded escalation metadata. }
+        "403": { description: The operator is ineligible or the workload session was revoked. }
+        "404": { description: The decision was not found in the operator's tenant. }
+        "409": { description: The proposal changed, was already escalated, or is no longer eligible. }
+        "422": { description: The request body is invalid. }
   /api/business/cases:
     get:
       operationId: listBusinessCases

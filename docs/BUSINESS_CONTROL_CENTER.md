@@ -196,6 +196,14 @@ matching decision history. Use **Previous page** and **Next page** to
 browse decisions or activity while keeping the current filter. The example
 contributes two confirmed actions when the connector has acknowledged both.
 
+**Due within 5 minutes** surfaces pending decisions approaching expiry.
+An assigned reviewer or tenant administrator can select **Escalate
+deadline** and record a reason. Supervisors can open **Escalated** from
+**Activity & reports**. This in-app queue shows open escalations in the
+tenant. The case evidence includes the escalation timestamp and actor.
+The reviewer still approves the exact proposal before its original
+deadline.
+
 ## Work from the shared case inbox
 
 Open **Business workspace → Cases** to search by case ID or the latest ticket

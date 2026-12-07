@@ -125,7 +125,8 @@ export default function BusinessPage() {
           {section === "Activity & reports" && activity && <>
             <h2>Decision outcomes</h2>
             <div className="biz-metrics">{([
-              ["pending", "Awaiting review"], ["overdue", "Past deadline"], ["denied", "Denied"],
+              ["pending", "Awaiting review"], ["due_soon", "Due within 5 minutes"], ["escalated", "Escalated"],
+              ["overdue", "Past deadline"], ["denied", "Denied"],
               ["changes_requested", "Changes requested"], ["uncertain", "Uncertain outcome"], ["succeeded", "Confirmed"],
             ] as const).map(([status, label]) => <button key={status} onClick={() => openCases(status === "overdue" ? "expired" : status)}><span>{label}</span><strong>{workspace.report[status]}</strong></button>)}</div>
             <p>Average review time · {workspace.report.mean_review_seconds == null ? "No reviews yet" : `${Math.round(workspace.report.mean_review_seconds / 60)} min`}</p>

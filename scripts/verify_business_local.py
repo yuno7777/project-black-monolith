@@ -157,6 +157,8 @@ def check_workflow(env, psql, api, tenant, agent, tokens, workload, writes):
     review(first, tokens["other-manager"], "deny", expected=404)
     require(not writes, "A rejected review reached the connector.")
 
+    check_deadline_escalation(env, psql, api, tenant, tokens, first, writes)
+
     def concurrent_review():
         body = json.dumps({"id": first["id"], "digest": first["digest"], "decision": "approve"}).encode()
         req = urllib.request.Request(api + "/decisions", body, {"Content-Type": "application/json", **finance})
@@ -207,12 +209,23 @@ def check_workflow(env, psql, api, tenant, agent, tokens, workload, writes):
 
     # Seed the same revocation table used by the operator quarantine and circuit breaker.
     pending = proposal(refund, case="case-revoked")
+    escalation = {"id": pending["id"], "digest": pending["digest"], "note": "Supervisor review requested."}
+    subprocess.run([psql, env["DATABASE_ADMIN_URL"], "-X", "-v", "ON_ERROR_STOP=1", "-c",
+                    f"update monolith.business_decisions set expires_at=now()-interval '1 second' where id='{pending['id']}'"],
+                   env=env, check=True, capture_output=True, timeout=15)
+    request(api + "/decisions/escalation", finance, payload=escalation, expected=409)
+    subprocess.run([psql, env["DATABASE_ADMIN_URL"], "-X", "-v", "ON_ERROR_STOP=1", "-c",
+                    f"update monolith.business_decisions set expires_at=now()+interval '4 minutes' where id='{pending['id']}'"],
+                   env=env, check=True, capture_output=True, timeout=15)
     subprocess.run(
         [psql, env["DATABASE_ADMIN_URL"], "-X", "-v", "ON_ERROR_STOP=1", "-c",
          f"insert into monolith.revoked_sessions(tenant_id,agent_id,session_id,reason,triggered_by) "
          f"values ('{tenant}','{agent}','run','acceptance','test')"],
         env=env, check=True, capture_output=True, timeout=15,
     )
+    request(api + "/decisions/escalation", finance, payload=escalation, expected=403)
+    require(not request(api + "?view=decisions&status=due_soon", manager)["decisions"],
+            "The approaching-deadline queue included a revoked session.")
     proposal(refund, case="case-blocked", expected=403)
     require(review(pending, finance)["status"] == "revoked", "Revocation must be visible to the reviewer.")
     final = snapshot()
@@ -223,6 +236,7 @@ def check_workflow(env, psql, api, tenant, agent, tokens, workload, writes):
     require(final["report"]["succeeded"] == 3 and final["report"]["uncertain"] == 0 and
             final["report"]["changes_requested"] == 1 and final["report"]["denied"] == 1,
             "Final business report does not reflect the reconciled workflow.")
+    require(final["report"]["escalated"] == 0, "Resolved proposals remained in the open escalation queue.")
     require({a["decision_id"] for a in final["activity"] if a["decision_id"]} == set(expected_statuses),
             "Activity did not include each decision.")
     require(len(writes) == 3, "Revoked workload dispatched an action.")
@@ -238,6 +252,52 @@ def check_workflow(env, psql, api, tenant, agent, tokens, workload, writes):
 
     check_case_handoffs(api, tokens, writes)
     check_history_pages(env, psql, api, tenant, tokens, first["id"], pending["id"], writes)
+
+def check_deadline_escalation(env, psql, api, tenant, tokens, decision, writes):
+    subprocess.run(
+        [psql, env["DATABASE_ADMIN_URL"], "-X", "-v", "ON_ERROR_STOP=1", "-c",
+         f"update monolith.business_decisions set expires_at=now()+interval '4 minutes' "
+         f"where tenant_id='{tenant}' and id='{decision['id']}'"],
+        env=env, check=True, capture_output=True, timeout=15,
+    )
+    finance, manager, viewer = (tokens[name] for name in ("finance-reviewer", "manager", "read-only"))
+    baseline = request(api + "?view=decisions&status=due_soon", viewer)["decisions"]
+    require([row["id"] for row in baseline] == [decision["id"]] and baseline[0]["due_soon"],
+            "The approaching-deadline queue missed a pending decision.")
+    endpoint = api + "/decisions/escalation"
+    payload = {"id": decision["id"], "digest": decision["digest"], "note": "Supervisor review requested."}
+    request(endpoint, viewer, payload=payload, expected=403)
+    request(endpoint, tokens["support-reviewer"], payload=payload, expected=403)
+    request(endpoint, tokens["other-manager"], payload=payload, expected=404)
+    request(endpoint, finance, payload={**payload, "note": " "}, expected=422)
+    request(endpoint, finance, payload={**payload, "digest": "0" * 64}, expected=409)
+    provider_calls = len(writes)
+
+    def compete(auth):
+        req = urllib.request.Request(endpoint, json.dumps(payload).encode(), {"Content-Type": "application/json", **auth})
+        try:
+            response = _opener(use_proxy=False).open(req, timeout=15)
+        except urllib.error.HTTPError as error:
+            response = error
+        with response:
+            return response.status
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(compete, (manager, finance)))
+    require(sorted(results) == [200, 409], "Concurrent escalation wrote more than one audit event.")
+    workspace = request(api + "?status=escalated", viewer)
+    records = workspace["decisions"]
+    require(len(records) == 1 and records[0]["id"] == decision["id"] and records[0]["status"] == "pending" and
+            records[0]["reviewer_team"] == baseline[0]["reviewer_team"] and
+            records[0]["expires_at"] == baseline[0]["expires_at"] and records[0]["digest"] == decision["digest"] and
+            workspace["report"]["due_soon"] == 1 and workspace["report"]["escalated"] == 1,
+            "Escalation changed the approval or failed to enter the supervisor's queue.")
+    evidence = request(api + "/cases/evidence?caseId=case-01", viewer)
+    entries = [row for row in evidence["activity"] if row["event"] == "deadline_escalated"]
+    audited = next(row for row in evidence["decisions"] if row["id"] == decision["id"])
+    require(len(entries) == 1 and entries[0]["actor"] == audited["escalated_by"] and
+            audited["escalated_at"] and "note" not in entries[0], "Case evidence missed or leaked escalation data.")
+    require(len(writes) == provider_calls, "Escalating a deadline called the provider.")
 
 
 def check_case_handoffs(api, tokens, writes):

@@ -16,6 +16,11 @@ const EFFECTIVE_STATUS = `case
   when status='pending' and expires_at<=now() then 'expired'
   when status='dispatching' and reviewed_at<now()-interval '1 minute' then 'uncertain'
   else status end`;
+const OPEN_DEADLINE = `(d.status='pending' and d.expires_at>statement_timestamp()
+  and not exists(select 1 from monolith.revoked_sessions r
+    where r.tenant_id=d.tenant_id and r.agent_id=d.agent_id and r.session_id=d.session_id and r.restored_at is null))`;
+const DUE_SOON = `(${OPEN_DEADLINE} and d.expires_at<=statement_timestamp()+interval '5 minutes')`;
+const OPEN_ESCALATION = `(${OPEN_DEADLINE} and d.escalated_at is not null)`;
 const CASE_EVIDENCE_LIMIT = 250;
 type Status = "pending" | "dispatching" | "denied" | "changes_requested" | "succeeded" |
   "failed" | "uncertain" | "expired" | "stale" | "revoked";
@@ -24,6 +29,7 @@ export type BusinessDecision = {
   id: string; case_id: string; template_id: BusinessTemplateId; agent_id: string; session_id: string;
   action: BusinessAction; digest: string; reviewer_team: string; reason: string; status: Status;
   reviewer: string | null; reference: string | null; created_at: string; expires_at: string; reviewed_at: string | null;
+  escalated_at: string | null; escalated_by: string | null;
 };
 
 export type BusinessAgent = {
@@ -37,7 +43,7 @@ type Activity = {
   handoff_from: string | null; handoff_to: string | null;
 };
 type Report = {
-  pending: number; denied: number; changes_requested: number; uncertain: number;
+  pending: number; due_soon: number; escalated: number; denied: number; changes_requested: number; uncertain: number;
   succeeded: number; overdue: number; mean_review_seconds: number | null;
 };
 
@@ -303,6 +309,34 @@ export function businessRecoveryAction(tenant: string, teams: string[], id: stri
   });
 }
 
+export function escalateBusinessDeadline(tenant: string, actor: string, teams: string[], admin: boolean,
+  input: { id: string; digest: string; note: string }) {
+  return withTenantDb(tenant, async db => {
+    await lockConfig(db, tenant);
+    const { rows: [scope] } = await db.query<{agent_id: string; session_id: string}>(
+      "select agent_id,session_id from monolith.business_decisions where tenant_id=$1 and id=$2", [tenant, input.id],
+    );
+    if (!scope) throw new TriageError(404, "decision not found");
+    await lockSession(db, tenant, scope.agent_id, scope.session_id);
+    const { rows: [row] } = await db.query<BusinessDecision>(
+      "select * from monolith.business_decisions where tenant_id=$1 and id=$2 for update", [tenant, input.id],
+    );
+    if (!row) throw new TriageError(404, "decision not found");
+    if (!admin && !teams.includes(row.reviewer_team)) throw new TriageError(403, "reviewer team does not match the policy");
+    if (row.digest !== input.digest) throw new TriageError(409, "proposal does not match the escalation");
+    if (row.status !== "pending") throw new TriageError(409, "proposal is no longer pending");
+    if (await sessionRevokedIn(db, tenant, row.agent_id, row.session_id)) throw new TriageError(403, "workload session is revoked");
+    if (row.escalated_at) throw new TriageError(409, "proposal is already escalated");
+    const { rows: [updated] } = await db.query<BusinessDecision>(`with decision_time as (select clock_timestamp() as at)
+      update monolith.business_decisions d set escalated_at=t.at,escalated_by=$3
+      from decision_time t where d.tenant_id=$1 and d.id=$2 and d.expires_at>t.at returning d.*`,
+    [tenant, input.id, actor]);
+    if (!updated) throw new TriageError(409, "the approval deadline has passed");
+    await audit(db, tenant, actor, "deadline_escalated", input.note, input.id);
+    return updated;
+  });
+}
+
 export async function reviewBusinessAction(tenant: string, actor: string, teams: string[], input: Review,
   dispatch: (id: string, action: BusinessAction) => Promise<DispatchOutcome>) {
   const reconcile = input.decision === "confirm" || input.decision === "not_applied";
@@ -393,7 +427,7 @@ export function readCaseEvidence(tenant: string, caseId: string) {
         (select coalesce(jsonb_agg(to_jsonb(decision) order by decision.created_at desc, decision.id desc), '[]')
            from (select id, case_id, template_id, agent_id, session_id, action->>'kind' as kind,
                          digest, reviewer_team, status as recorded_status, ${EFFECTIVE_STATUS} as status,
-                         reviewer, reference, created_at, expires_at, reviewed_at
+                         reviewer, reference, created_at, expires_at, reviewed_at, escalated_at, escalated_by
                     from monolith.business_decisions
                    where tenant_id=c.tenant_id and case_id=c.case_id
                    order by created_at desc,id desc limit $3) decision) as decisions,
@@ -530,7 +564,7 @@ function validateWorkspacePage(page: WorkspacePage) {
   if ([page.before,page.activityBefore,page.id].some(value => value !== undefined && !UUID.test(value)) ||
       (page.caseId !== undefined && !ID.test(page.caseId)) ||
       (page.status !== undefined && !["pending","dispatching","denied","changes_requested","succeeded","failed",
-        "uncertain","expired","stale","revoked","needs_review"].includes(page.status)) ||
+        "uncertain","expired","stale","revoked","needs_review","due_soon","escalated"].includes(page.status)) ||
       (page.search !== undefined && (page.search.length > 128 || [...page.search].some(char => {
         const code = char.charCodeAt(0);
         return code < 32 || code === 127;
@@ -540,11 +574,15 @@ function validateWorkspacePage(page: WorkspacePage) {
 }
 
 async function readDecisionPage(db: PoolClient, tenant: string, page: WorkspacePage) {
-  const result = await db.query<BusinessDecision & {effective_status: Status}>(`select d.*,s.effective_status
+  const result = await db.query<BusinessDecision & {effective_status: Status; due_soon: boolean}>(`select d.*,s.effective_status,
+      ${DUE_SOON} as due_soon
     from monolith.business_decisions d cross join lateral (select ${EFFECTIVE_STATUS} as effective_status) s
     where d.tenant_id=$1 and ($2::uuid is null or (d.created_at,d.id)<(
       select created_at,id from monolith.business_decisions where tenant_id=$1 and id=$2))
-      and ($3::text is null or effective_status=$3 or ($3='needs_review' and effective_status in ('pending','uncertain')))
+      and case $3::text when 'due_soon' then ${DUE_SOON}
+        when 'escalated' then ${OPEN_ESCALATION}
+        when 'needs_review' then effective_status in ('pending','uncertain')
+        else ($3 is null or effective_status=$3) end
       and ($4::uuid is null or d.id=$4)
       and ($5::text is null or d.case_id=$5)
       and ($6::text is null or strpos(lower(concat_ws(chr(10),
@@ -593,13 +631,15 @@ export function businessWorkspace(tenant: string, page: WorkspacePage = {}) {
     const activity = await readActivityPage(db, tenant, page);
     const report = await db.query<Report>(`select
       count(*) filter(where status='pending' and expires_at>now())::integer as pending,
+      count(*) filter(where ${DUE_SOON})::integer as due_soon,
+      count(*) filter(where ${OPEN_ESCALATION})::integer as escalated,
       count(*) filter(where status='expired' or (status='pending' and expires_at<=now()))::integer as overdue,
       count(*) filter(where status='denied')::integer as denied,
       count(*) filter(where status='changes_requested')::integer as changes_requested,
       count(*) filter(where status='uncertain' or (status='dispatching' and reviewed_at<now()-interval '1 minute'))::integer as uncertain,
       count(*) filter(where status='succeeded')::integer as succeeded,
       avg(extract(epoch from reviewed_at-created_at))::float8 as mean_review_seconds
-      from monolith.business_decisions where tenant_id=$1`, [tenant]);
+      from monolith.business_decisions d where tenant_id=$1`, [tenant]);
     return {agents: agents.rows, policy, ...decisions, ...activity, report: report.rows[0]};
   });
 }
