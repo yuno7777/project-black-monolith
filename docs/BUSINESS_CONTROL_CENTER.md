@@ -208,6 +208,13 @@ Use **Awaiting my team's review** to find cases with a pending approval for
 one of your assigned review teams. Case cards show the teams needed for
 pending decisions.
 
+The current owner or an admin can use **Transfer case** to hand an assigned
+case directly to a named analyst or admin on one of its review teams.
+Recipients come from the tenant's configured operator accounts and reviewer
+teams. The new owner sees the case under **Assigned to me**. Case activity
+and evidence record the previous owner, new owner, and operator who made
+the transfer. Each decision still follows its assigned review team.
+
 From case history, select **Download case evidence** to save the case owner,
 decision digests, review outcomes, provider receipts, and recent activity.
 Signed-in viewers can download cases in their own tenant. The JSON omits

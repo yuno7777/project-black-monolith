@@ -75,10 +75,38 @@ function zendeskLink(recipient: string | null) {
   return match ? `https://${match[1]}.zendesk.com/agent/tickets/${match[2]}` : null;
 }
 
+function TransferForm({ caseId, revision, busy, save, close }: {
+  caseId: string; revision: number; busy: boolean; save: Save; close: () => void;
+}) {
+  const result = usePage<{ assignee: string; recipients: string[] }>(
+    `/cases?${new URLSearchParams({ transferCaseId: caseId })}`, revision,
+  );
+  const options = result?.data;
+  return <div className="biz-form biz-confirm">
+    {!result && <p role="status">Loading available reviewers…</p>}
+    {result?.error && <p className="ops-error" role="alert">{result.error}</p>}
+    {options && (options.recipients.length ? <form className="biz-form" onSubmit={async (event) => {
+      event.preventDefault();
+      const recipient = String(new FormData(event.currentTarget).get("recipient") ?? "");
+      if (await save("/cases", { operation: "transfer", caseId, recipient, expectedAssignee: options.assignee },
+        "Case transferred.")) close();
+    }}>
+      <p>Current owner · {options.assignee}</p>
+      <label>Transfer to<select name="recipient" defaultValue="" required disabled={busy}>
+        <option value="" disabled>Choose a reviewer</option>
+        {options.recipients.map((recipient) => <option key={recipient}>{recipient}</option>)}
+      </select></label>
+      <button className="biz-primary" disabled={busy}>Confirm transfer</button>
+    </form> : <p>No other configured reviewers match this case.</p>)}
+    <button type="button" className="ghost-btn" onClick={close} disabled={busy}>Cancel transfer</button>
+  </div>;
+}
+
 export function CaseInbox({ operator, revision, busy, save }: {
   operator: Operator; revision: number; busy: boolean; save: Save;
 }) {
   const [selected, setSelected] = useState<string>();
+  const [transfer, setTransfer] = useState<string>();
   const [filter, setFilter] = useState("all");
   const [search, setSearch] = useState("");
   const [cursors, setCursors] = useState<string[]>([]);
@@ -132,7 +160,11 @@ export function CaseInbox({ operator, revision, busy, save }: {
           {release && <button className="ghost-btn" disabled={busy} onClick={() => void save(
             "/cases", { operation: "release", caseId: item.case_id }, "Case released.",
           )}>Release case</button>}
+          {release && transfer !== item.case_id && <button className="ghost-btn" disabled={busy}
+            onClick={() => setTransfer(item.case_id)}>Transfer case</button>}
         </div>
+        {release && transfer === item.case_id && <TransferForm caseId={item.case_id} revision={revision}
+          busy={busy} save={save} close={() => setTransfer(undefined)} />}
       </article>;
     })}
     <Pager cursors={cursors} setCursors={setCursors} next={result?.data?.next} disabled={busy || !result} />

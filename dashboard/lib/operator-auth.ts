@@ -103,6 +103,13 @@ function configuredOperators(): OperatorMap {
   return accounts;
 }
 
+export function configuredReviewOperators(tenant: string): Set<string> {
+  if (!process.env.OPERATOR_TOKENS_JSON) return new Set();
+  return new Set(Object.entries(configuredOperators())
+    .filter(([, account]) => account.tenant_id === tenant && account.role !== "viewer")
+    .map(([actor]) => actor));
+}
+
 function sameSecret(actual: string, expected: string): boolean {
   const left = createHash("sha256").update(actual).digest();
   const right = createHash("sha256").update(expected).digest();

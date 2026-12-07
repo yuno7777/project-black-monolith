@@ -236,7 +236,52 @@ def check_workflow(env, psql, api, tenant, agent, tokens, workload, writes):
         )
         require(result.stdout.strip() == str(count), "Restricted database role failed tenant isolation check.")
 
+    check_case_handoffs(api, tokens, writes)
     check_history_pages(env, psql, api, tenant, tokens, first["id"], pending["id"], writes)
+
+
+def check_case_handoffs(api, tokens, writes):
+    assignment = api + "/cases"
+    options = assignment + "?transferCaseId=case-02"
+    finance, support, manager = (tokens[name] for name in ("finance-reviewer", "support-reviewer", "manager"))
+    provider_calls = len(writes)
+    request(options, finance, expected=409)
+    request(assignment, finance, payload={"operation": "claim", "caseId": "case-02"})
+    require(request(options, finance) == {"assignee": "finance-reviewer", "recipients": ["support-reviewer"]},
+            "Case handoff choices included an ineligible operator.")
+    request(options, support, expected=403)
+    request(options, tokens["read-only"], expected=403)
+    request(options, tokens["other-manager"], expected=404)
+    handoff = {"operation": "transfer", "caseId": "case-02",
+               "expectedAssignee": "finance-reviewer", "recipient": "support-reviewer"}
+    request(assignment, support, payload=handoff, expected=403)
+    request(assignment, manager, payload={**handoff, "recipient": "other-manager"}, expected=403)
+    request(assignment, manager, payload={**handoff, "recipient": "read-only"}, expected=403)
+    request(assignment, manager, payload={**handoff, "expectedAssignee": "previous-owner"}, expected=409)
+
+    def competing_handoff():
+        req = urllib.request.Request(assignment, json.dumps(handoff).encode(),
+                                     {"Content-Type": "application/json", **manager})
+        try:
+            response = _opener(use_proxy=False).open(req, timeout=15)
+        except urllib.error.HTTPError as error:
+            response = error
+        with response:
+            return response.status
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(lambda _: competing_handoff(), range(2)))
+    require(sorted(results) == [200, 409], "Concurrent handoffs did not preserve a single owner.")
+    current = request(assignment + "?filter=mine", support)
+    require(any(case["case_id"] == "case-02" and case["assignee"] == "support-reviewer" for case in current["cases"]),
+            "The transfer did not move the case to the receiving reviewer.")
+    evidence = request(assignment + "/evidence?caseId=case-02", tokens["read-only"])
+    transfers = [row for row in evidence["activity"] if row["event"] == "case_transferred"]
+    require(evidence["case"]["assignee"] == "support-reviewer" and len(transfers) == 1 and
+            transfers[0]["actor"] == "manager" and transfers[0]["handoff_from"] == "finance-reviewer" and
+            transfers[0]["handoff_to"] == "support-reviewer" and "note" not in transfers[0],
+            "Case evidence did not contain the exact audited handoff.")
+    require(len(writes) == provider_calls, "Transferring case ownership called the provider.")
 
 
 def check_history_pages(env, psql, api, tenant, tokens, first_id, old_id, writes):

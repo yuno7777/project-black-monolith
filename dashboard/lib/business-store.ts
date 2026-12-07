@@ -5,7 +5,7 @@ import {
   parseBusinessAction, parseBusinessPolicy, validateTemplateAction, zendeskActionTarget, zendeskTarget,
   type BusinessAction, type BusinessActionKind, type BusinessPolicy, type BusinessTemplateId,
 } from "@/lib/business-policy";
-import { usesZendeskConnector, zendeskWorkloadTicket } from "@/lib/business-connector";
+import { businessAssignmentRoster, usesZendeskConnector, zendeskWorkloadTicket } from "@/lib/business-connector";
 import { withTenantDb } from "@/lib/db";
 import { TriageError, type Workload } from "@/lib/github-triage";
 import { lockSession, sessionRevokedIn } from "@/lib/incident-store";
@@ -32,7 +32,10 @@ export type BusinessAgent = {
   updated_at: string; last_activity: string | null;
 };
 
-type Activity = { id: string; decision_id: string | null; actor: string; event: string; note: string; created_at: string };
+type Activity = {
+  id: string; decision_id: string | null; actor: string; event: string; note: string; created_at: string;
+  handoff_from: string | null; handoff_to: string | null;
+};
 type Report = {
   pending: number; denied: number; changes_requested: number; uncertain: number;
   succeeded: number; overdue: number; mean_review_seconds: number | null;
@@ -395,7 +398,7 @@ export function readCaseEvidence(tenant: string, caseId: string) {
                    where tenant_id=c.tenant_id and case_id=c.case_id
                    order by created_at desc,id desc limit $3) decision) as decisions,
         (select coalesce(jsonb_agg(to_jsonb(entry) order by entry.created_at desc, entry.id desc), '[]')
-           from (select a.id, a.decision_id, a.actor, a.event, a.created_at
+           from (select a.id, a.decision_id, a.actor, a.event, a.created_at, a.handoff_from, a.handoff_to
                     from monolith.business_activity a join monolith.business_decisions d
                       on d.tenant_id=a.tenant_id and d.id=a.decision_id
                    where d.tenant_id=c.tenant_id and d.case_id=c.case_id
@@ -448,9 +451,37 @@ export function businessCases(tenant: string, actor: string, teams: string[], fi
   });
 }
 
-export function assignBusinessCase(tenant: string, actor: string, teams: string[], admin: boolean,
-  caseId: string, operation: "claim" | "release") {
+type CaseAssignment = { operation: "claim" | "release" } |
+  { operation: "transfer"; recipient: string; expectedAssignee: string };
+
+function transferableAssignee(assignee: string | null, actor: string, admin: boolean): string {
+  if (!assignee) throw new TriageError(409, "claim the case before transferring it");
+  if (assignee !== actor && !admin) throw new TriageError(403, "only the owner or an admin can transfer this case");
+  return assignee;
+}
+
+export function businessCaseTransferOptions(tenant: string, actor: string, admin: boolean, caseId: string) {
   if (!ID.test(caseId)) throw new TriageError(422, "invalid case identifier");
+  return withTenantDb(tenant, async db => {
+    const { rows: [row] } = await db.query<{ assignee: string | null; teams: string[] }>(
+      `select assignee, array(select distinct d.reviewer_team from monolith.business_decisions d
+        where d.tenant_id=c.tenant_id and d.case_id=c.case_id) as teams
+        from monolith.business_cases c where tenant_id=$1 and case_id=$2`, [tenant, caseId],
+    );
+    if (!row) throw new TriageError(404, "case not found");
+    const assignee = transferableAssignee(row.assignee, actor, admin);
+    const teams = new Set(row.teams);
+    const recipients = [...businessAssignmentRoster(tenant)]
+      .filter(([name, memberships]) => name !== assignee && memberships.some(team => teams.has(team)))
+      .map(([name]) => name).sort();
+    return { assignee, recipients };
+  });
+}
+
+export function assignBusinessCase(tenant: string, actor: string, teams: string[], admin: boolean,
+  caseId: string, assignment: CaseAssignment) {
+  if (!ID.test(caseId)) throw new TriageError(422, "invalid case identifier");
+  const { operation } = assignment;
   return withTenantDb(tenant, async db => {
     const { rows: [row] } = await db.query<{assignee: string | null}>(`select assignee
       from monolith.business_cases where tenant_id=$1 and case_id=$2 for update`, [tenant,caseId]);
@@ -461,16 +492,32 @@ export function assignBusinessCase(tenant: string, actor: string, teams: string[
     if (operation === "release" && row.assignee !== actor && !admin) {
       throw new TriageError(403, "only the owner or an admin can release this case");
     }
+    let handoff: { from: string; to: string } | null = null;
+    let requiredTeams = teams;
+    if (assignment.operation === "transfer") {
+      const from = transferableAssignee(row.assignee, actor, admin);
+      if (from !== assignment.expectedAssignee) throw new TriageError(409, "case assignment changed; reload the case");
+      if (from === assignment.recipient) throw new TriageError(422, "choose a different reviewer");
+      requiredTeams = businessAssignmentRoster(tenant).get(assignment.recipient) ?? [];
+      handoff = { from, to: assignment.recipient };
+    }
     const { rows: [decision] } = await db.query<{id: string}>(`select id from monolith.business_decisions
       where tenant_id=$1 and case_id=$2 and (not $3 or reviewer_team=any($4::text[]))
-      order by created_at desc,id desc limit 1`, [tenant,caseId,operation === "claim",teams]);
+      order by created_at desc,id desc limit 1`, [tenant,caseId,operation !== "release",requiredTeams]);
     if (!decision) throw new TriageError(403, "case reviewer team membership is required");
-    const assignee = operation === "claim" ? actor : null;
+    const assignee = handoff ? handoff.to : operation === "claim" ? actor : null;
     if (assignee !== row.assignee) {
       await db.query("update monolith.business_cases set assignee=$3 where tenant_id=$1 and case_id=$2",
         [tenant,caseId,assignee]);
-      await audit(db, tenant, actor, operation === "claim" ? "case_claimed" : "case_released",
-        operation === "claim" ? caseId : `${caseId} released from ${row.assignee}`, decision.id);
+      if (handoff) {
+        await db.query(`insert into monolith.business_activity
+          (tenant_id,decision_id,actor,event,note,handoff_from,handoff_to)
+          values ($1,$2,$3,'case_transferred',$4,$5,$6)`,
+        [tenant,decision.id,actor,`Case transferred from ${handoff.from} to ${handoff.to}.`,handoff.from,handoff.to]);
+      } else {
+        await audit(db, tenant, actor, operation === "claim" ? "case_claimed" : "case_released",
+          operation === "claim" ? caseId : `${caseId} released from ${row.assignee}`, decision.id);
+      }
     }
     return { caseId, assignee };
   });

@@ -376,6 +376,53 @@ paths:
             Cache-Control:
               schema: { type: string, const: "private, no-store" }
         "422": { description: The view, filters, or pagination cursor is invalid. }
+  /api/business/cases:
+    get:
+      operationId: listBusinessCases
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: transferCaseId
+          in: query
+          description: Return the current owner and eligible recipients for a case you own or administer.
+          schema: { type: string, maxLength: 128 }
+      responses:
+        "200": { description: The tenant's case page or the requested case's transfer options. }
+        "403": { description: The operator cannot transfer this case. }
+        "404": { description: The case was not found in the operator's tenant. }
+    post:
+      operationId: assignBusinessCase
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [operation, caseId]
+              additionalProperties: false
+              properties:
+                operation: { type: string, enum: [claim, release, transfer] }
+                caseId: { type: string, maxLength: 128 }
+                recipient: { type: string, minLength: 1, maxLength: 128 }
+                expectedAssignee: { type: string, minLength: 1, maxLength: 128 }
+              if:
+                properties:
+                  operation: { const: transfer }
+              then:
+                required: [recipient, expectedAssignee]
+              else:
+                not:
+                  anyOf:
+                    - required: [recipient]
+                    - required: [expectedAssignee]
+      responses:
+        "200": { description: The case ID and its resulting owner. }
+        "403": { description: The operator or recipient is ineligible for this assignment. }
+        "404": { description: The case was not found in the operator's tenant. }
+        "409": { description: The current owner differs from the expected owner, or the case cannot be assigned as requested. }
+        "422": { description: The assignment request is invalid. }
   /api/business/cases/evidence:
     get:
       operationId: downloadBusinessCaseEvidence
@@ -412,7 +459,14 @@ paths:
                       template_id: { type: string }
                       assignee: { type: [string, "null"] }
                   decisions: { type: array, maxItems: 250, items: { type: object } }
-                  activity: { type: array, maxItems: 250, items: { type: object } }
+                  activity:
+                    type: array
+                    maxItems: 250
+                    items:
+                      type: object
+                      properties:
+                        handoff_from: { type: [string, "null"] }
+                        handoff_to: { type: [string, "null"] }
                   truncated:
                     type: object
                     required: [decisions, activity]

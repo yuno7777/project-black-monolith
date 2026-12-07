@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { isBearerToken } from "@/lib/credentials";
 import { TriageError } from "@/lib/github-triage";
+import { configuredReviewOperators } from "@/lib/operator-auth";
 import { readJsonBody } from "@/lib/request-body";
 import { zendeskActionTarget, zendeskTarget, type BusinessAction } from "@/lib/business-policy";
 
@@ -37,6 +38,11 @@ function tenantReviewerTeams(tenant: string, actor?: string) {
 
 export function reviewerTeams(tenant: string, actor: string): string[] {
   return tenantReviewerTeams(tenant, actor).get(actor) ?? [];
+}
+
+export function businessAssignmentRoster(tenant: string): Map<string, string[]> {
+  const operators = configuredReviewOperators(tenant);
+  return new Map([...tenantReviewerTeams(tenant)].filter(([actor]) => operators.has(actor)));
 }
 
 export function configuredReviewerCounts(tenant: string) {
