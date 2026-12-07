@@ -1,3 +1,4 @@
+import { useId } from "react";
 import type { HistoricalRehearsal } from "@/lib/business-history-rehearsal";
 import { actionNames } from "./business-ui";
 
@@ -16,11 +17,14 @@ function describeRoute(route: AvailableRow["current"]) {
   return `${route.reviewerTeam} · ${approvals} · ${route.configuredReviewers} configured`;
 }
 
-export function HistoricalRehearsalResults({ result }: { result: HistoricalRehearsal }) {
+export function HistoricalRehearsalResults({ result, title = "Historical rehearsal results" }: {
+  result: HistoricalRehearsal; title?: string;
+}) {
   const { summary } = result;
   const agentCount = result.affectedAgents.length;
-  return <section className="biz-form" aria-labelledby="history-results">
-    <h3 id="history-results">Historical rehearsal results</h3>
+  const heading = useId();
+  return <section className="biz-form" aria-labelledby={heading}>
+    <h3 id={heading}>{title}</h3>
     <p role="status">{summary.changed} of {summary.sampled} sampled proposals would change · {agentCount} {agentCount === 1 ? "agent" : "agents"} affected</p>
     {summary.sampled === 0 ? <p>No proposals in the selected window.</p> : <>
       <dl className="biz-fields">

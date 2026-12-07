@@ -3,6 +3,7 @@ import { BUSINESS_ACTION_KINDS, BUSINESS_ACTION_TEAM_OVERRIDES, BUSINESS_CURRENC
 import type { HistoricalRehearsal } from "@/lib/business-history-rehearsal";
 import { actionNames, businessRequest, decimalAmount, type Save } from "./business-ui";
 import { HistoricalRehearsalResults } from "./HistoricalRehearsal";
+import { PolicyRollback } from "./PolicyRollback";
 
 function decimals(currency: string) {
   return new Intl.NumberFormat("en", { style: "currency", currency }).resolvedOptions().maximumFractionDigits ?? 2;
@@ -53,7 +54,9 @@ function PracticeFields({ kind, currency }: { kind: BusinessAction["kind"]; curr
   }
 }
 
-export function PolicyPractice({ policy, admin, busy, save }: { policy: BusinessPolicy; admin: boolean; busy: boolean; save: Save }) {
+export function PolicyPractice({ policy, policyRevision, admin, busy, save }: {
+  policy: BusinessPolicy; policyRevision: number; admin: boolean; busy: boolean; save: Save;
+}) {
   const [currency, setCurrency] = useState(policy.currency);
   const [threshold, setThreshold] = useState(decimalAmount(policy.refundThresholdMinor, policy.currency));
   const [defaultTeam, setDefaultTeam] = useState(policy.defaultTeam);
@@ -88,7 +91,7 @@ export function PolicyPractice({ policy, admin, busy, save }: { policy: Business
   return <>
     <form className="biz-panel biz-form" onChange={() => { setResult(null); setHistory(null); }} onSubmit={async (event) => {
       event.preventDefault();
-      try { setError(""); await save("/policies", { policy: draft() }, "Approval policy saved."); }
+      try { setError(""); await save("/policies", { policy: draft(), expectedRevision: policyRevision }, "Approval policy saved."); }
       catch (failure) { setError((failure as Error).message); }
     }}>
       <h2>Approval policy</h2>
@@ -119,6 +122,7 @@ export function PolicyPractice({ policy, admin, busy, save }: { policy: Business
       {admin && <div><button className="biz-primary">Save policy</button></div>}
       </fieldset>
     </form>
+    {admin && <PolicyRollback busy={busy || running} save={save} />}
     <form className="biz-panel biz-form" onSubmit={(event) => { event.preventDefault(); void compareHistory(); }}>
       <h2>Rehearse recent history</h2>
       <p>Compare the active policy and your draft against recent proposals using today&apos;s reviewer configuration.</p>

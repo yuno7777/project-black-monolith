@@ -52,7 +52,7 @@ def exercise(env, logs, port, psql):
         name: {"token": secrets.token_urlsafe(32), "role": role, "tenant_id": scope}
         for name, role, scope in [
             ("manager", "admin", tenant), ("finance-reviewer", "analyst", tenant), ("finance-peer", "analyst", tenant),
-            ("support-reviewer", "analyst", tenant), ("other-manager", "admin", tenant + "-other"),
+            ("support-reviewer", "analyst", tenant), ("peer-manager", "admin", tenant), ("other-manager", "admin", tenant + "-other"),
             ("read-only", "viewer", tenant),
         ]
     }
@@ -256,6 +256,90 @@ def check_workflow(env, psql, api, tenant, agent, tokens, workload, writes):
     check_case_handoffs(api, tokens, writes)
     check_historical_rehearsal(env, psql, api, tenant, tokens, policy, pending["id"], writes)
     check_history_pages(env, psql, api, tenant, tokens, first["id"], pending["id"], writes)
+    check_policy_rollback(env, psql, api, tenant, tokens, policy, first["id"], writes)
+
+
+def check_policy_rollback(env, psql, api, tenant, tokens, policy, first_id, writes):
+    manager, peer, viewer = (tokens[name] for name in ("manager", "peer-manager", "read-only"))
+    endpoint = api + "/policies/revisions"
+    before = request(endpoint, manager)["activeRevision"]
+    calls = len(writes)
+    request(endpoint, viewer, expected=403)
+    require(request(endpoint, tokens["other-manager"]) == {"activeRevision": 0, "revisions": []},
+            "Policy history disclosed another tenant's revisions.")
+
+    def publish(threshold, expected_revision, expected=200):
+        return request(api + "/policies", manager, expected=expected,
+                       payload={"policy": {**policy, "refundThresholdMinor": threshold}, "expectedRevision": expected_revision})
+
+    def preview(target):
+        return request(endpoint, manager, payload={"operation": "preview", "targetRevision": target})
+
+    def restore(stage):
+        return {"operation": "restore", "stageId": stage["stageId"], "reason": "Restore the reviewed threshold."}
+
+    publish(13000, before)
+    target = before + 1
+    publish(13000, target)
+    require(request(endpoint, manager)["activeRevision"] == target, "Saving an identical policy created a revision.")
+    publish(14000, target)
+    publish(14500, target, expected=409)
+    outdated = preview(target)
+    require(outdated["activeRevision"] == target + 1 and outdated["targetPolicy"]["refundThresholdMinor"] == 13000,
+            "Preview did not identify the exact target revisions.")
+    request(endpoint, peer, payload=restore(outdated), expected=409)
+    request(endpoint, tokens["other-manager"], payload=restore(outdated), expected=409)
+    publish(12000, target + 1)
+    request(endpoint, manager, payload=restore(outdated), expected=409)
+    expired = preview(target)
+    require(expired["impact"]["summary"]["teamChanged"] > 0, "Rollback preview missed the changed threshold.")
+
+    def sql(statement):
+        subprocess.run([psql, env["DATABASE_ADMIN_URL"], "-X", "-v", "ON_ERROR_STOP=1", "-c", statement],
+                       env=env, check=True, capture_output=True, timeout=15)
+
+    sql(f"update monolith.business_policy_rollback_stages set expires_at=now()-interval '1 second' where id='{expired['stageId']}'")
+    request(endpoint, manager, payload=restore(expired), expected=409)
+    sql(f"""
+        insert into monolith.business_cases (tenant_id,case_id,template_id)
+        values ('{tenant}','rollback-safety','refund');
+        insert into monolith.business_decisions
+          (tenant_id,agent_id,session_id,request_id,case_id,template_id,action,digest,reviewer_team,reason,status)
+        select tenant_id,agent_id,session_id,gen_random_uuid(),'rollback-safety',template_id,action,digest,
+          reviewer_team,'Rollback fixture',fixture.status
+        from monolith.business_decisions cross join (values ('pending'),('dispatching')) fixture(status)
+        where tenant_id='{tenant}' and id='{first_id}'
+    """)
+    stage = preview(target)
+    active = request(api, viewer)
+    require(active["policy"]["refundThresholdMinor"] == 12000, "Preview changed the active policy.")
+    request(endpoint, manager, payload={**restore(stage), "reason": " "}, expected=422)
+
+    def commit(_):
+        body = json.dumps(restore(stage)).encode()
+        req = urllib.request.Request(endpoint, body, {"Content-Type": "application/json", **manager})
+        try:
+            response = _opener(use_proxy=False).open(req, timeout=15)
+        except urllib.error.HTTPError as error:
+            response = error
+        with response:
+            return response.status
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        statuses = sorted(executor.map(commit, range(2)))
+    require(statuses == [200, 409], "Concurrent confirmation restored the policy more than once.")
+    history = request(endpoint, manager)
+    latest = history["revisions"][0]
+    require(history["activeRevision"] == target + 3 and latest["restored_from"] == target and
+            latest["actor"] == "manager" and latest["reason"] == restore(stage)["reason"],
+            "Revision history did not record an exact rollback.")
+    state = request(api, viewer)
+    require(state["policy"]["refundThresholdMinor"] == 13000 and
+            state["policyRevision"] == history["activeRevision"], "The restored policy does not match the reviewed revision.")
+    decisions = request(api + "?view=decisions&caseId=rollback-safety", viewer)["decisions"]
+    require({row["status"] for row in decisions} == {"stale", "uncertain"} and len(writes) == calls,
+            "Rollback resumed obsolete approvals or dispatched provider work.")
+    return {"activeRevision": history["activeRevision"], "targetForBrowser": target + 2}
 
 def check_historical_rehearsal(env, psql, api, tenant, tokens, policy, old_id, writes):
     subprocess.run(

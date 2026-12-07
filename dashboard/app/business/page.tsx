@@ -121,7 +121,8 @@ export default function BusinessPage() {
             setZendeskTicket(recipient);
             setSection("Agents");
           }} />}
-          {section === "Policies & practice" && <PolicyPractice key={JSON.stringify(workspace.policy)} policy={workspace.policy} admin={workspace.operator.role === "admin"} busy={busy} save={save} />}
+          {section === "Policies & practice" && <PolicyPractice key={workspace.policyRevision} policy={workspace.policy}
+            policyRevision={workspace.policyRevision} admin={workspace.operator.role === "admin"} busy={busy} save={save} />}
           {section === "Activity & reports" && activity && <>
             <h2>Decision outcomes</h2>
             <div className="biz-metrics">{([

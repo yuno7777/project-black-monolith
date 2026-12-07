@@ -376,6 +376,42 @@ paths:
             Cache-Control:
               schema: { type: string, const: "private, no-store" }
         "422": { description: The view, filters, or pagination cursor is invalid. }
+  /api/business/policies/revisions:
+    get:
+      operationId: listBusinessPolicyRevisions
+      security:
+        - bearerAuth: []
+      responses:
+        "200": { description: The active business policy revision and up to 20 recent revisions for the tenant. }
+        "403": { description: Administrator role required. }
+    post:
+      operationId: stageOrRestoreBusinessPolicy
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  required: [operation, targetRevision]
+                  additionalProperties: false
+                  properties:
+                    operation: { const: preview }
+                    targetRevision: { type: integer, minimum: 0 }
+                - type: object
+                  required: [operation, stageId, reason]
+                  additionalProperties: false
+                  properties:
+                    operation: { const: restore }
+                    stageId: { type: string, format: uuid }
+                    reason: { type: string, minLength: 1, maxLength: 500 }
+      responses:
+        "200": { description: A 15-minute rollback preview or the newly published revision. }
+        "403": { description: Administrator role required. }
+        "409": { description: The preview expired or was consumed, or the active policy changed. }
+        "422": { description: The rollback request is invalid. }
   /api/business/practice/history:
     post:
       operationId: rehearseBusinessPolicyHistory

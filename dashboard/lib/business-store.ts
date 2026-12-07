@@ -61,9 +61,16 @@ async function lockConfig(db: PoolClient, tenant: string, editing = false) {
   await db.query(`select ${fn}(hashtextextended($1, 1))`, [tenant]);
 }
 
+async function policySnapshot(db: PoolClient, tenant: string) {
+  const { rows: [row] } = await db.query<{policy: unknown; revision: number}>(
+    "select policy,revision from monolith.business_policies where tenant_id=$1", [tenant],
+  );
+  return row ? { policy: parseBusinessPolicy(row.policy), revision: row.revision } :
+    { policy: DEFAULT_BUSINESS_POLICY, revision: 0 };
+}
+
 async function currentPolicy(db: PoolClient, tenant: string): Promise<BusinessPolicy> {
-  const result = await db.query("select policy from monolith.business_policies where tenant_id=$1", [tenant]);
-  return result.rows[0] ? parseBusinessPolicy(result.rows[0].policy) : DEFAULT_BUSINESS_POLICY;
+  return (await policySnapshot(db, tenant)).policy;
 }
 
 async function invalidate(db: PoolClient, tenant: string, actor: string, agent?: string) {
@@ -115,18 +122,90 @@ export function saveBusinessAgent(tenant: string, actor: string, input: AgentSet
   });
 }
 
-export function saveBusinessPolicy(tenant: string, actor: string, value: BusinessPolicy) {
+async function writeBusinessPolicy(db: PoolClient, tenant: string, actor: string, policy: BusinessPolicy,
+  restored?: { revision: number; reason: string }) {
+  await db.query(`select set_config('monolith.business_policy_actor',$1,true),
+    set_config('monolith.business_policy_source',$2,true),set_config('monolith.business_policy_reason',$3,true)`,
+  [actor, restored ? String(restored.revision) : "", restored?.reason ?? ""]);
+  const { rows: [record] } = await db.query<{revision: number}>(`insert into monolith.business_policies as p (tenant_id,policy)
+    values ($1,$2) on conflict (tenant_id) do update set policy=excluded.policy
+    where p.policy is distinct from excluded.policy returning revision`, [tenant, policy]);
+  if (record) {
+    await invalidate(db, tenant, actor);
+    await audit(db, tenant, actor, restored ? "policy_rolled_back" : "policy_updated",
+      restored ? JSON.stringify({ revision: record.revision, restored_from: restored.revision, reason: restored.reason }) : JSON.stringify(policy));
+  }
+  return record?.revision;
+}
+
+export function saveBusinessPolicy(tenant: string, actor: string, value: BusinessPolicy, expectedRevision?: number) {
   const policy = parseBusinessPolicy(value);
   return withTenantDb(tenant, async db => {
     await lockConfig(db, tenant, true);
-    const result = await db.query(`insert into monolith.business_policies as p (tenant_id,policy)
-      values ($1,$2) on conflict (tenant_id) do update set policy=excluded.policy
-      where p.policy is distinct from excluded.policy returning tenant_id`, [tenant, policy]);
-    if (result.rowCount) {
-      await invalidate(db, tenant, actor);
-      await audit(db, tenant, actor, "policy_updated", JSON.stringify(policy));
+    if (expectedRevision !== undefined && (await policySnapshot(db, tenant)).revision !== expectedRevision) {
+      throw new TriageError(409, "active policy changed; reload the policy before saving");
     }
+    await writeBusinessPolicy(db, tenant, actor, policy);
     return policy;
+  });
+}
+
+type PolicyRevision = { revision: number; actor: string; recorded_at: string; restored_from: number | null; reason: string | null };
+export function listBusinessPolicyRevisions(tenant: string) {
+  return withTenantDb(tenant, async db => {
+    await lockConfig(db, tenant);
+    const { revision } = await policySnapshot(db, tenant);
+    const { rows } = await db.query<PolicyRevision>(`select revision,actor,recorded_at,restored_from,reason
+      from monolith.business_policy_revisions where tenant_id=$1 order by revision desc limit 20`, [tenant]);
+    return { activeRevision: revision, revisions: rows };
+  });
+}
+
+async function historicalPolicy(db: PoolClient, tenant: string, revision: number) {
+  if (revision === 0) return DEFAULT_BUSINESS_POLICY;
+  const { rows: [row] } = await db.query<{policy: unknown}>(
+    "select policy from monolith.business_policy_revisions where tenant_id=$1 and revision=$2", [tenant, revision],
+  );
+  if (!row) throw new TriageError(404, "business policy revision not found");
+  return parseBusinessPolicy(row.policy);
+}
+
+export function stageBusinessPolicyRollback(tenant: string, actor: string, targetRevision: number, counts: ReadonlyMap<string, number>) {
+  return withTenantDb(tenant, async db => {
+    await lockConfig(db, tenant);
+    const active = await policySnapshot(db, tenant);
+    if (targetRevision >= active.revision) throw new TriageError(409, "choose an earlier policy revision");
+    const target = await historicalPolicy(db, tenant, targetRevision);
+    if (JSON.stringify(target) === JSON.stringify(active.policy)) throw new TriageError(409, "the selected policy already matches the active policy");
+    const impact = await rehearseProposalSample(db, tenant, active.policy, target, counts, 30, 25);
+    await db.query("delete from monolith.business_policy_rollback_stages where tenant_id=$1 and expires_at<=clock_timestamp()", [tenant]);
+    const { rows: [stage] } = await db.query<{id: string; expires_at: string}>(`
+      insert into monolith.business_policy_rollback_stages as s (tenant_id,actor,active_revision,target_revision,expires_at)
+      values ($1,$2,$3,$4,clock_timestamp()+interval '15 minutes')
+      on conflict (tenant_id,actor) do update set id=excluded.id,active_revision=excluded.active_revision,
+        target_revision=excluded.target_revision,expires_at=excluded.expires_at returning id,expires_at`,
+    [tenant, actor, active.revision, targetRevision]);
+    return { stageId: stage.id, expiresAt: stage.expires_at, activeRevision: active.revision, targetRevision,
+      activePolicy: active.policy, targetPolicy: target, impact };
+  });
+}
+
+export function restoreBusinessPolicy(tenant: string, actor: string, stageId: string, reason: string) {
+  return withTenantDb(tenant, async db => {
+    await lockConfig(db, tenant, true);
+    const { rows: [stage] } = await db.query<{active_revision: number; target_revision: number}>(
+      `select active_revision,target_revision from monolith.business_policy_rollback_stages
+        where tenant_id=$1 and actor=$2 and id=$3 and expires_at>clock_timestamp()`, [tenant, actor, stageId],
+    );
+    if (!stage) throw new TriageError(409, "rollback preview expired, was replaced, or was already used");
+    const active = await policySnapshot(db, tenant);
+    if (active.revision !== stage.active_revision) throw new TriageError(409, "active policy changed; preview the rollback again");
+    const target = await historicalPolicy(db, tenant, stage.target_revision);
+    const revision = await writeBusinessPolicy(db, tenant, actor, target, { revision: stage.target_revision, reason });
+    if (revision === undefined) throw new TriageError(409, "the selected policy already matches the active policy");
+    await db.query("delete from monolith.business_policy_rollback_stages where tenant_id=$1 and actor=$2 and id=$3",
+      [tenant, actor, stageId]);
+    return { policy: target, revision, restoredFrom: stage.target_revision };
   });
 }
 
@@ -273,6 +352,17 @@ export function readBusinessPolicy(tenant: string) {
   return withTenantDb(tenant, db => currentPolicy(db, tenant));
 }
 
+async function rehearseProposalSample(db: PoolClient, tenant: string, current: BusinessPolicy, draft: BusinessPolicy,
+  reviewerCounts: ReadonlyMap<string, number>, days: number, limit: number): Promise<HistoricalRehearsal> {
+  const { rows } = await db.query<HistoricalProposal>(
+    `select id, case_id, agent_id, template_id, action, created_at
+      from monolith.business_decisions
+      where tenant_id=$1 and created_at between statement_timestamp()-make_interval(days=>$2) and statement_timestamp()
+      order by created_at desc,id desc limit $3`, [tenant, days, limit],
+  );
+  return { ...rehearseBusinessHistory(rows, current, draft, reviewerCounts), days, limit };
+}
+
 export function historicalBusinessRehearsal(tenant: string, draft: BusinessPolicy, reviewerCounts: ReadonlyMap<string, number>,
   days: number, limit: number): Promise<HistoricalRehearsal> {
   if (!Number.isInteger(days) || days < 1 || days > 90 || !Number.isInteger(limit) || limit < 1 || limit > 50) {
@@ -281,13 +371,7 @@ export function historicalBusinessRehearsal(tenant: string, draft: BusinessPolic
   return withTenantDb(tenant, async db => {
     await lockConfig(db, tenant);
     const current = await currentPolicy(db, tenant);
-    const { rows } = await db.query<HistoricalProposal>(
-      `select id, case_id, agent_id, template_id, action, created_at
-        from monolith.business_decisions
-        where tenant_id=$1 and created_at between statement_timestamp()-make_interval(days=>$2) and statement_timestamp()
-        order by created_at desc,id desc limit $3`, [tenant, days, limit],
-    );
-    return { ...rehearseBusinessHistory(rows, current, draft, reviewerCounts), days, limit };
+    return rehearseProposalSample(db, tenant, current, draft, reviewerCounts, days, limit);
   });
 }
 
@@ -677,7 +761,7 @@ export function businessWorkspace(tenant: string, page: WorkspacePage = {}) {
     const agents = await db.query<BusinessAgent>(`select a.*,(select max(d.created_at) from monolith.business_decisions d
       where d.tenant_id=a.tenant_id and d.agent_id=a.agent_id) as last_activity
       from monolith.business_agents a where tenant_id=$1 order by agent_id`, [tenant]);
-    const policy = await currentPolicy(db, tenant);
+    const { policy, revision: policyRevision } = await policySnapshot(db, tenant);
     const decisions = await readDecisionPage(db, tenant, page);
     const activity = await readActivityPage(db, tenant, page);
     const report = await db.query<Report>(`select
@@ -691,7 +775,7 @@ export function businessWorkspace(tenant: string, page: WorkspacePage = {}) {
       count(*) filter(where status='succeeded')::integer as succeeded,
       avg(extract(epoch from reviewed_at-created_at))::float8 as mean_review_seconds
       from monolith.business_decisions d where tenant_id=$1`, [tenant]);
-    return {agents: agents.rows, policy, ...decisions, ...activity, report: report.rows[0]};
+    return {agents: agents.rows, policy, policyRevision, ...decisions, ...activity, report: report.rows[0]};
   });
 }
 

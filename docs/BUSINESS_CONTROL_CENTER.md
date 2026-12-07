@@ -204,6 +204,15 @@ and draft routing. Rehearsal uses today's reviewer configuration and
 excludes proposal content from the results. Select **Save policy** separately
 when you are ready to apply the changes.
 
+Administrators can use **Restore a policy revision** to compare earlier
+settings with the active revision and rehearse the impact on recent proposals.
+The preview expires after 15 minutes. To restore, enter a reason and confirm
+while the active revision still matches the preview. A successful restore
+publishes a new revision and marks existing pending proposals stale. An
+interrupted dispatch goes to reconciliation. **Recent policy revisions**
+shows the most recent 20 revisions and records who restored each policy,
+the source revision, and their reason.
+
 In **Activity & reports**, open **Awaiting review** to find pending work,
 **Past deadline** to see missed approvals, and **Uncertain outcome** for
 sends awaiting provider reconciliation. The report also counts denials,
