@@ -93,6 +93,7 @@ def exercise(env, logs, port, psql):
             wait_health(base + "/api/ingest", process)
             check_workflow(env, psql, base + "/api/business", tenant, agent, tokens, workload, writes)
             check_write_budget(env, psql, base + "/api/business", tenant, agent, tokens, budget_workload, writes)
+            check_supervisor_report(env, psql, base + "/api/business", tenant, agent, tokens, writes)
         finally:
             runner.close()
             server.shutdown()
@@ -318,6 +319,60 @@ def check_write_budget(env, psql, api, tenant, agent, tokens, workload, writes):
     set_limit(None)
     require(usage() == (None, 1), "Clearing the limit reset today's usage.")
     print("Verified agent write budgets: zero dispatched 0, concurrent final approvals returned 200/429 with 1 write, UTC rollover allowed 1 retry.")
+
+
+def check_supervisor_report(env, psql, api, tenant, agent, tokens, writes):
+    subprocess.run([psql, env["DATABASE_ADMIN_URL"], "-Xq", "-v", "ON_ERROR_STOP=1", "-c", f"""
+        insert into monolith.business_cases (tenant_id,case_id,template_id)
+        values ('{tenant}','report-case','support');
+        insert into monolith.business_decisions
+          (tenant_id,agent_id,session_id,request_id,case_id,template_id,action,digest,reviewer_team,reason,
+           status,created_at,expires_at,reviewed_at)
+        select '{tenant}','{agent}',sessions.session,gen_random_uuid(),'report-case','support',
+          '{{"kind":"customer_reply","recipient":"zendesk:sandbox:42","body":"PRIVATE-DRAFT"}}',
+          repeat('a',64),'report-scope','PRIVATE-REASON',sessions.status,now()-sessions.age,
+          now()+interval '1 hour',now()-sessions.reviewed
+        from (
+          values ('budget-run','pending',interval '30 minutes',null::interval),
+            ('run','pending',interval '45 minutes',null::interval),
+            ('budget-run','dispatching',interval '10 days',interval '9 days'),
+            ('budget-run','uncertain',interval '10 days',interval '9 days'),
+            ('budget-run','denied',interval '9 days',interval '8 days')
+          union all select 'budget-run','denied',interval '2 hours',interval '1 hour' from generate_series(1,20)
+        ) sessions(session,status,age,reviewed);
+        insert into monolith.business_activity (tenant_id,actor,event,note,created_at)
+        values ('{tenant}','report-probe','agent_access_blocked','PRIVATE-NOTE',now()),
+          ('{tenant}','report-probe','agent_access_blocked','PRIVATE-NOTE',now()-interval '8 days');
+        """], env=env, check=True, capture_output=True, timeout=15)
+    viewer = tokens["read-only"]
+    endpoint = api + "/report"
+    query = f"?team=report-scope&agent={agent}"
+    starting_writes = len(writes)
+    report = request(endpoint + query, viewer)
+    require(report["backlog"] == 1 and 1800 <= report["oldest_pending_seconds"] < 1860,
+            "Backlog included a revoked session or aged from the wrong proposal.")
+    require(report["turnaround"] == report["denials"] == 20 and report["mean_review_seconds"] == 3600,
+            "Recent review metrics included older or unreviewed decisions.")
+    require(report["receipts"] == 2 and report["blocked"] is None and not report["decisions"],
+            "Report omitted an unresolved receipt or included unrequested evidence.")
+    receipts = request(endpoint + query + "&metric=receipts", viewer)
+    require(len(receipts["decisions"]) == 2 and all(row["status"] == "uncertain" for row in receipts["decisions"]),
+            "Receipt evidence excluded an interrupted dispatch.")
+    denied = request(endpoint + query + "&metric=denials", viewer)
+    require(len(denied["decisions"]) == 15 and "PRIVATE" not in json.dumps(denied),
+            "Decision evidence was unbounded or exposed draft data.")
+    blocks = request(endpoint + "?agent=report-probe&metric=blocked", viewer)
+    require(blocks["blocked"] == len(blocks["blocks"]) == 1 and "PRIVATE" not in json.dumps(blocks),
+            "Access-block evidence included an old record or private notes.")
+    require(request(endpoint + "?agent=missing&team=report-scope", viewer)["denials"] == 0,
+            "Exact agent scope failed.")
+    outsider = request(endpoint + query + "&metric=denials", tokens["other-manager"])
+    require(outsider["denials"] == 0 and not outsider["decisions"], "Report leaked another tenant's data.")
+    request(endpoint, {}, expected=401)
+    request(endpoint + "?metric=blocked&team=report-scope", viewer, expected=422)
+    request(endpoint + "?metric=__proto__", viewer, expected=422)
+    require(len(writes) == starting_writes, "Supervisory reporting caused a write.")
+    print("Verified supervisor reports: 1 active, 20 denials, 2 unresolved, 1 recent block; 15-row drill-down and zero writes.")
 
 
 def check_policy_rollback(env, psql, api, tenant, tokens, policy, first_id, writes):

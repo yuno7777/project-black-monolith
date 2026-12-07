@@ -807,3 +807,69 @@ export function businessWorkspace(tenant: string, page: WorkspacePage = {}) {
 }
 
 export type BusinessWorkspace = Awaited<ReturnType<typeof businessWorkspace>>;
+
+const RECENT_REVIEW = `d.reviewed_at>=now()-interval '7 days'`;
+const REPORT_FILTERS = {
+  backlog: OPEN_DEADLINE,
+  turnaround: `(${RECENT_REVIEW} and d.status not in ('pending','expired','revoked'))`,
+  denials: `(${RECENT_REVIEW} and d.status='denied')`,
+  receipts: `(d.status='uncertain' or (d.status='dispatching' and d.reviewed_at<now()-interval '1 minute'))`,
+};
+export type BusinessReportMetric = keyof typeof REPORT_FILTERS | "blocked";
+export type BusinessReportEvidence = {
+  id: string; case_id: string; agent_id: string; reviewer_team: string; status: Status;
+  created_at: string; reviewed_at: string | null;
+};
+export type BusinessReport = {
+  backlog: number; oldest_pending_seconds: number | null; turnaround: number;
+  mean_review_seconds: number | null; denials: number; receipts: number; blocked: number | null;
+  decisions: BusinessReportEvidence[];
+  blocks: Array<{ id: string; actor: string; created_at: string }>;
+};
+
+export function businessSupervisorReport(tenant: string, team: string | null, agent: string | null, metric: string | null) {
+  if ((team !== null && (!team || team.length > 128 || team.trim() !== team || /\p{Cc}/u.test(team))) ||
+      (agent !== null && !ID.test(agent)) ||
+      (metric !== null && metric !== "blocked" && !Object.hasOwn(REPORT_FILTERS, metric)) ||
+      (metric === "blocked" && team !== null)) {
+    throw new TriageError(422, "invalid supervisor report filter");
+  }
+  return withTenantDb(tenant, async (db): Promise<BusinessReport> => {
+    const scope = `d.tenant_id=$1 and ($2::text is null or d.reviewer_team=$2)
+      and ($3::text is null or d.agent_id=$3)`;
+    const values = [tenant, team, agent];
+    const { rows: [summary] } = await db.query<Omit<BusinessReport, "blocked" | "decisions" | "blocks">>(`select
+        count(*) filter (where ${REPORT_FILTERS.backlog})::integer as backlog,
+        extract(epoch from (now()-min(d.created_at) filter (where ${REPORT_FILTERS.backlog})))::float8 as oldest_pending_seconds,
+        count(*) filter (where ${REPORT_FILTERS.turnaround})::integer as turnaround,
+        avg(extract(epoch from d.reviewed_at-d.created_at)) filter (where ${REPORT_FILTERS.turnaround})::float8 as mean_review_seconds,
+        count(*) filter (where ${REPORT_FILTERS.denials})::integer as denials,
+        count(*) filter (where ${REPORT_FILTERS.receipts})::integer as receipts
+      from monolith.business_decisions d where ${scope}
+        and (d.status in ('pending','uncertain','dispatching') or ${RECENT_REVIEW})`, values);
+    let decisions: BusinessReportEvidence[] = [];
+    if (metric && metric !== "blocked") {
+      const filter = REPORT_FILTERS[metric as keyof typeof REPORT_FILTERS];
+      const order = metric === "backlog" ? "d.created_at,d.id" : metric === "receipts"
+        ? "d.reviewed_at asc nulls last,d.id" : "d.reviewed_at desc,d.id desc";
+      ({ rows: decisions } = await db.query<BusinessReportEvidence>(`select d.id,d.case_id,d.agent_id,
+        d.reviewer_team,d.created_at,d.reviewed_at,${EFFECTIVE_STATUS} as status
+        from monolith.business_decisions d where ${scope} and ${filter}
+        order by ${order} limit 15`, values));
+    }
+    let blocked: number | null = null;
+    let blocks: BusinessReport["blocks"] = [];
+    if (team === null) {
+      const blockedScope = `tenant_id=$1 and event='agent_access_blocked'
+        and created_at>=now()-interval '7 days' and ($2::text is null or actor=$2)`;
+      const { rows: [count] } = await db.query<{count: number}>(`select count(*)::integer
+        from monolith.business_activity where ${blockedScope}`, [tenant, agent]);
+      blocked = count.count;
+      if (metric === "blocked") {
+        ({ rows: blocks } = await db.query<BusinessReport["blocks"][number]>(`select id,actor,created_at
+          from monolith.business_activity where ${blockedScope} order by created_at desc,id desc limit 15`, [tenant, agent]));
+      }
+    }
+    return { ...summary, blocked, decisions, blocks };
+  });
+}

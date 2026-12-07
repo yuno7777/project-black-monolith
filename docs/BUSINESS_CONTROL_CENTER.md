@@ -184,6 +184,15 @@ $125.00. The order and destination identify what finance is authorizing.
 
 ## Review the shift
 
+Open **Activity & reports → Supervisor report** to see the oldest active
+approval, unresolved receipts, review turnaround, denials, and workload
+access blocks. Filter by exact reviewer team, agent, or both. Open a metric
+to inspect up to 15 matching records and jump directly to a decision. The
+report includes all active approvals and unresolved receipts. Review
+turnaround, denials, and access blocks cover the preceding seven days.
+Access blocks are recorded before team assignment and are available in
+all-team views, including views filtered to one agent.
+
 In **Agent directory → Edit permissions**, set **Daily write limit** to cap
 provider dispatch reservations for that business agent. Leave it blank for
 unlimited, or enter zero to block dispatch while keeping proposals open for

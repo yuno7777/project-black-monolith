@@ -449,6 +449,65 @@ paths:
                   affectedAgents: { type: array, maxItems: 50, items: { type: string } }
                   rows: { type: array, maxItems: 50, items: { type: object } }
         "422": { description: The draft policy, history window, or sample size is invalid. }
+  /api/business/report:
+    get:
+      operationId: readBusinessSupervisorReport
+      security:
+        - bearerAuth: []
+      description: Returns tenant-scoped supervisor metrics. Turnaround, denials, and access blocks cover the past seven days. Selecting a metric adds up to 15 redacted evidence records.
+      parameters:
+        - in: query
+          name: team
+          schema: { type: string, maxLength: 128 }
+          description: Restrict decisions to an exact reviewer team. Access blocks have no reviewer team.
+        - in: query
+          name: agent
+          schema: { type: string, maxLength: 128 }
+        - in: query
+          name: metric
+          schema: { type: string, enum: [backlog, turnaround, denials, receipts, blocked] }
+      responses:
+        "200":
+          description: Metrics and selected evidence without action parameters or free-text notes.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [backlog, oldest_pending_seconds, turnaround, mean_review_seconds, denials, receipts, blocked, decisions, blocks]
+                properties:
+                  backlog: { type: integer }
+                  oldest_pending_seconds: { type: [number, "null"] }
+                  turnaround: { type: integer }
+                  mean_review_seconds: { type: [number, "null"] }
+                  denials: { type: integer }
+                  receipts: { type: integer }
+                  blocked: { type: [integer, "null"] }
+                  decisions:
+                    type: array
+                    maxItems: 15
+                    items:
+                      type: object
+                      required: [id, case_id, agent_id, reviewer_team, status, created_at, reviewed_at]
+                      properties:
+                        id: { type: string, format: uuid }
+                        case_id: { type: string }
+                        agent_id: { type: string }
+                        reviewer_team: { type: string }
+                        status: { type: string }
+                        created_at: { type: string, format: date-time }
+                        reviewed_at: { type: [string, "null"], format: date-time }
+                  blocks:
+                    type: array
+                    maxItems: 15
+                    items:
+                      type: object
+                      required: [id, actor, created_at]
+                      properties:
+                        id: { type: string, format: uuid }
+                        actor: { type: string }
+                        created_at: { type: string, format: date-time }
+        "401": { description: An operator credential is required. }
+        "422": { description: A filter is invalid or the request combines an access-block drill-down with a reviewer team. }
   /api/business/decisions:
     post:
       operationId: reviewBusinessDecision

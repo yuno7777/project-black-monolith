@@ -33,7 +33,8 @@
 .biz-primary, .biz-metrics button { border-radius: 8px; padding: 8px 13px; }
 .biz-primary { border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink); font-weight: 650; cursor: pointer; }
 .biz-metrics button { border-color: var(--line); background: var(--card); }
-.biz-metrics button:hover { background: var(--card-2); }
+.biz-metrics button:hover, .biz-metrics button[aria-pressed=true] { background: var(--card-2); }
+.biz-metrics button[aria-pressed=true] { border-color: var(--accent); }
 .biz-metrics strong { display: block; margin-top: 5px; font-size: 22px; color: var(--ink); }
 .biz-result, .biz-confirm { border-top: 1px solid var(--line); padding-top: 12px; }
 .biz-notice { color: var(--ok); }

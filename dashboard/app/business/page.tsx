@@ -9,6 +9,7 @@ import { AgentDirectory } from "./AgentDirectory";
 import { CaseInbox, Pager } from "./CaseInbox";
 import { DecisionInbox, type Filter } from "./DecisionInbox";
 import { PolicyPractice } from "./PolicyPractice";
+import { SupervisorReport } from "./SupervisorReport";
 import { ZendeskSetup } from "./ZendeskSetup";
 import { businessRequest, type Save } from "./business-ui";
 import "./business.css";
@@ -124,6 +125,7 @@ export default function BusinessPage() {
           {section === "Policies & practice" && <PolicyPractice key={workspace.policyRevision} policy={workspace.policy}
             policyRevision={workspace.policyRevision} admin={workspace.operator.role === "admin"} busy={busy} save={save} />}
           {section === "Activity & reports" && activity && <>
+            <SupervisorReport agents={workspace.agents} revision={revision} openDecision={(id) => openCases("all", id)} />
             <h2>Decision outcomes</h2>
             <div className="biz-metrics">{([
               ["pending", "Awaiting review"], ["due_soon", "Due within 5 minutes"], ["escalated", "Escalated"],
