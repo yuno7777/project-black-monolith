@@ -184,6 +184,19 @@ $125.00. The order and destination identify what finance is authorizing.
 
 ## Review the shift
 
+In **Agent directory → Edit permissions**, set **Daily write limit** to cap
+provider dispatch reservations for that business agent. Leave it blank for
+unlimited, or enter zero to block dispatch while keeping proposals open for
+review. The agent card shows the count reserved since midnight UTC.
+
+A final approval reserves one slot before the provider call. Failed or
+uncertain provider calls keep their reservation because the provider may
+already have applied the action. First approvals, denials and requests for
+changes use no slots. If the budget is full, the review returns HTTP 429 and
+the proposal remains pending until its original deadline. An authorized
+reviewer can approve it again if capacity becomes available before then.
+Budget-only edits keep pending proposals open and appear in activity history.
+
 In **Policies & practice → Require two reviewers**, select the actions
 that need two approvals. The policy comparison shows the number of approvals
 required for the example. The first reviewer records their approval on the

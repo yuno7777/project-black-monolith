@@ -477,6 +477,7 @@ paths:
         "404": { description: The proposal was not found in the operator's tenant. }
         "409": { description: The proposal, review stage, or reviewer does not match the current approval requirements. }
         "422": { description: The review request is invalid. }
+        "429": { description: The agent's daily write budget is exhausted. The proposal remains pending and no provider call was made. }
   /api/business/decisions/escalation:
     post:
       operationId: escalateBusinessDeadline

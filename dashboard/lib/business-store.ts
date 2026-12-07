@@ -37,6 +37,7 @@ export type BusinessDecision = {
 export type BusinessAgent = {
   agent_id: string; owner: string; allowed_kinds: BusinessActionKind[]; paused: boolean; practice_only: boolean;
   zendesk_tickets: string[];
+  daily_write_limit: number | null; writes_reserved_today: number;
   updated_at: string; last_activity: string | null;
 };
 
@@ -85,7 +86,10 @@ async function invalidate(db: PoolClient, tenant: string, actor: string, agent?:
     [tenant, agent ?? null, actor]);
 }
 
-export type AgentSettings = {agentId: string; owner: string; allowedKinds: BusinessActionKind[]; paused: boolean; practiceOnly?: boolean; createOnly?: boolean; zendeskTickets?: unknown};
+export type AgentSettings = {
+  agentId: string; owner: string; allowedKinds: BusinessActionKind[]; paused: boolean;
+  practiceOnly?: boolean; createOnly?: boolean; zendeskTickets?: unknown; dailyWriteLimit?: unknown;
+};
 export function saveBusinessAgent(tenant: string, actor: string, input: AgentSettings) {
   const kinds = new Set<string>(BUSINESS_TEMPLATES.flatMap(t => [...t.actionKinds]));
   if (typeof input.agentId !== "string" || !ID.test(input.agentId) || typeof input.owner !== "string" || !input.owner.trim() ||
@@ -101,6 +105,11 @@ export function saveBusinessAgent(tenant: string, actor: string, input: AgentSet
     throw new TriageError(422, "enter up to 50 distinct Zendesk ticket targets such as zendesk:sandbox:42");
   }
   const scope: string[] | null = tickets === undefined ? null : [...tickets].sort();
+  const limit = input.dailyWriteLimit;
+  if (limit !== undefined && limit !== null &&
+      (typeof limit !== "number" || !Number.isInteger(limit) || limit < 0 || limit > 100_000)) {
+    throw new TriageError(422, "daily write limit must be a whole number from 0 to 100,000 or blank");
+  }
   return withTenantDb(tenant, async db => {
     await lockConfig(db, tenant, true);
     const result = await db.query(`insert into monolith.business_agents as a (tenant_id,agent_id,owner,allowed_kinds,paused,practice_only,zendesk_tickets)
@@ -117,6 +126,15 @@ export function saveBusinessAgent(tenant: string, actor: string, input: AgentSet
     if (result.rowCount) {
       await invalidate(db, tenant, actor, input.agentId);
       await audit(db, tenant, actor, "agent_updated", input.agentId);
+    }
+    if (limit !== undefined) {
+      const budget = await db.query(`update monolith.business_agents
+        set daily_write_limit=$3,updated_at=clock_timestamp()
+        where tenant_id=$1 and agent_id=$2 and daily_write_limit is distinct from $3`,
+      [tenant, input.agentId, limit]);
+      if (budget.rowCount) {
+        await audit(db, tenant, actor, "agent_write_budget_updated", `${input.agentId}: ${limit ?? "unlimited"}`);
+      }
     }
     return {agentId: input.agentId};
   });
@@ -457,7 +475,7 @@ export async function reviewBusinessAction(tenant: string, actor: string, teams:
     await lockConfig(db, tenant);
     if (input.decision === "approve") {
       const { rows: [scope] } = await db.query<{agent_id: string; session_id: string}>(
-        "select agent_id,session_id from monolith.business_decisions where tenant_id=$1 and id=$2 and required_approvals=2",
+        "select agent_id,session_id from monolith.business_decisions where tenant_id=$1 and id=$2",
         [tenant,input.id],
       );
       if (scope) await lockSession(db, tenant, scope.agent_id, scope.session_id);
@@ -478,7 +496,7 @@ export async function reviewBusinessAction(tenant: string, actor: string, teams:
     if (row.status !== "pending") throw new TriageError(409, "proposal is no longer pending");
     const dual = input.decision === "approve" && row.required_approvals === 2;
     if (!dual && input.approvalStage !== undefined) throw new TriageError(409, "this proposal uses single approval");
-    const revoked = dual && await sessionRevokedIn(db, tenant, row.agent_id, row.session_id);
+    const revoked = input.decision === "approve" && await sessionRevokedIn(db, tenant, row.agent_id, row.session_id);
     let expired = row.expired;
     if (dual && !revoked && !expired) {
       if (row.first_approved_by === actor) throw new TriageError(409, "a different reviewer must record the second approval");
@@ -505,8 +523,13 @@ export async function reviewBusinessAction(tenant: string, actor: string, teams:
     await audit(db, tenant, actor, status, input.note?.trim() || "", input.id);
     return result.rows[0];
   }).catch((error: unknown) => {
-    if (typeof error === "object" && error !== null && "constraint" in error && error.constraint === "business_case_one_refund") {
-      throw new TriageError(409, "a refund has already been dispatched for this case");
+    if (typeof error === "object" && error !== null && "constraint" in error) {
+      if (error.constraint === "business_case_one_refund") {
+        throw new TriageError(409, "a refund has already been dispatched for this case");
+      }
+      if (error.constraint === "business_agent_daily_write_limit") {
+        throw new TriageError(429, "This agent has reached its daily write budget. The proposal remains pending until it expires or capacity is available.");
+      }
     }
     throw error;
   });
@@ -758,9 +781,13 @@ export function businessHistory(tenant: string, page: WorkspacePage, view: Histo
 export function businessWorkspace(tenant: string, page: WorkspacePage = {}) {
   validateWorkspacePage(page);
   return withTenantDb(tenant, async db => {
-    const agents = await db.query<BusinessAgent>(`select a.*,(select max(d.created_at) from monolith.business_decisions d
+    const agents = await db.query<BusinessAgent>(`select a.*,coalesce(u.reserved,0) as writes_reserved_today,
+      (select max(d.created_at) from monolith.business_decisions d
       where d.tenant_id=a.tenant_id and d.agent_id=a.agent_id) as last_activity
-      from monolith.business_agents a where tenant_id=$1 order by agent_id`, [tenant]);
+      from monolith.business_agents a left join monolith.business_agent_write_usage u
+        on u.tenant_id=a.tenant_id and u.agent_id=a.agent_id
+        and u.budget_day=(statement_timestamp() at time zone 'UTC')::date
+      where a.tenant_id=$1 order by a.agent_id`, [tenant]);
     const { policy, revision: policyRevision } = await policySnapshot(db, tenant);
     const decisions = await readDecisionPage(db, tenant, page);
     const activity = await readActivityPage(db, tenant, page);

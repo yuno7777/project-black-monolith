@@ -59,6 +59,8 @@ def exercise(env, logs, port, psql):
     tokens = {name: {"Authorization": "Bearer " + account["token"]} for name, account in operator_accounts.items()}
     agent_token, connector_token = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
     workload = {"X-Monolith-Workload-Token": agent_token}
+    budget_token = secrets.token_urlsafe(32)
+    budget_workload = {"X-Monolith-Workload-Token": budget_token}
     dashboard = ROOT / "dashboard"
     base = f"http://127.0.0.1:{port}"
     runner = Runner(logs)
@@ -69,10 +71,10 @@ def exercise(env, logs, port, psql):
         settings = {
             "MONOLITH_TENANT_ID": tenant,
             "MONOLITH_DISABLE_AUTH": "false",
-            "MONOLITH_WORKLOAD_GRANTS_JSON": json.dumps([{
-                "agent_id": agent, "session_id": "run",
-                "token_sha256": hashlib.sha256(agent_token.encode()).hexdigest(),
-            }]),
+            "MONOLITH_WORKLOAD_GRANTS_JSON": json.dumps([
+                {"agent_id": agent, "session_id": session, "token_sha256": hashlib.sha256(token.encode()).hexdigest()}
+                for session, token in [("run", agent_token), ("budget-run", budget_token)]
+            ]),
             "OPERATOR_TOKENS_JSON": json.dumps(operator_accounts),
             "MONOLITH_BUSINESS_CONNECTORS_JSON": json.dumps([{
                 "tenant": tenant, "url": f"http://127.0.0.1:{server.server_port}/actions", "token": connector_token,
@@ -90,6 +92,7 @@ def exercise(env, logs, port, psql):
             ], dashboard, env | settings)
             wait_health(base + "/api/ingest", process)
             check_workflow(env, psql, base + "/api/business", tenant, agent, tokens, workload, writes)
+            check_write_budget(env, psql, base + "/api/business", tenant, agent, tokens, budget_workload, writes)
         finally:
             runner.close()
             server.shutdown()
@@ -257,6 +260,64 @@ def check_workflow(env, psql, api, tenant, agent, tokens, workload, writes):
     check_historical_rehearsal(env, psql, api, tenant, tokens, policy, pending["id"], writes)
     check_history_pages(env, psql, api, tenant, tokens, first["id"], pending["id"], writes)
     check_policy_rollback(env, psql, api, tenant, tokens, policy, first["id"], writes)
+
+
+def check_write_budget(env, psql, api, tenant, agent, tokens, workload, writes):
+    manager, finance, peer = (tokens[name] for name in ("manager", "finance-reviewer", "finance-peer"))
+    settings = {"agentId": agent, "owner": "Support", "allowedKinds": ["refund", "customer_reply"],
+                "paused": False, "practiceOnly": False}
+
+    def set_limit(limit):
+        request(api + "/agents", manager, payload={**settings, "dailyWriteLimit": limit})
+
+    def usage():
+        row = next(row for row in request(api, tokens["read-only"])["agents"] if row["agent_id"] == agent)
+        return row["daily_write_limit"], row["writes_reserved_today"]
+
+    def proposal(name):
+        return request(api + "/proposals", workload, expected=202, payload={
+            "requestId": str(uuid4()), "caseId": name, "templateId": "refund",
+            "action": {"kind": "refund", "orderId": name, "destination": "customer-payment-12",
+                       "currency": "USD", "amountMinor": policy["refundThresholdMinor"] + 1},
+        })["decision"]
+
+    starting_writes = len(writes)
+    require(usage() == (None, starting_writes), "Unlimited dispatches were not counted or a revoked action took a slot.")
+    request(api + "/agents", tokens["read-only"], payload={**settings, "dailyWriteLimit": 0}, expected=403)
+    for invalid in (-1, 1.5, 100001, "2", True):
+        request(api + "/agents", manager, payload={**settings, "dailyWriteLimit": invalid}, expected=422)
+    policy = request(api, manager)["policy"]
+    request(api + "/policies", manager, payload={"policy": {**policy, "twoReviewerActions": ["refund"]}})
+
+    first, second = proposal("budget-01"), proposal("budget-02")
+    set_limit(0)
+    for row in (first, second):
+        require(approval_status(api, finance, row, "first") == 200, "First approval should be allowed at zero budget.")
+    require(approval_status(api, peer, first, "final") == 429 and usage() == (0, starting_writes)
+            and len(writes) == starting_writes, "Zero budget allowed a provider write or changed usage.")
+
+    set_limit(starting_writes + 1)
+    request(api + "/agents", manager, payload=settings)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        responses = list(executor.map(lambda row: approval_status(api, peer, row, "final"), (first, second)))
+    require(sorted(responses) == [200, 429] and len(writes) == starting_writes + 1,
+            "Concurrent final approvals exceeded the agent budget or lost available capacity.")
+    retry = (first, second)[responses.index(429)]
+    pending = request(api + "?view=decisions&status=pending", manager)["decisions"]
+    require(any(row["id"] == retry["id"] and row["first_approved_by"] == "finance-reviewer" for row in pending),
+            "Budget exhaustion consumed the pending proposal or its first approval.")
+    require(usage() == (starting_writes + 1, starting_writes + 1), "Legacy settings save changed the budget or usage.")
+    require(not request(api, tokens["other-manager"])["agents"], "Another tenant could see agent usage.")
+
+    subprocess.run([psql, env["DATABASE_ADMIN_URL"], "-Xq", "-v", "ON_ERROR_STOP=1", "-c",
+                    f"update monolith.business_agent_write_usage set budget_day=budget_day-1 where tenant_id='{tenant}'"],
+                   env=env, check=True, capture_output=True, timeout=15)
+    require(usage() == (starting_writes + 1, 0), "The workspace displayed yesterday's counter.")
+    require(approval_status(api, peer, retry, "final") == 200 and usage() == (starting_writes + 1, 1)
+            and len(writes) == starting_writes + 2, "New UTC day did not restore dispatch capacity exactly once.")
+    set_limit(None)
+    require(usage() == (None, 1), "Clearing the limit reset today's usage.")
+    print("Verified agent write budgets: zero dispatched 0, concurrent final approvals returned 200/429 with 1 write, UTC rollover allowed 1 retry.")
 
 
 def check_policy_rollback(env, psql, api, tenant, tokens, policy, first_id, writes):

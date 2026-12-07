@@ -46,10 +46,12 @@ function AgentForm({ agent, busy, save, close, zendeskTicket }: {
   return <form className="biz-panel biz-form" onSubmit={async (event) => {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
+    const limit = String(fields.get("dailyWriteLimit") ?? "");
     const saved = await save("/agents", {
       agentId: fields.get("agentId"), owner: fields.get("owner"),
       allowedKinds: fields.getAll("kind"), paused: fields.has("paused"), practiceOnly: newSupportAgent || fields.has("practiceOnly"),
       zendeskTickets: String(fields.get("zendeskTickets") ?? "").split(/\r?\n/).map((target) => target.trim()).filter(Boolean),
+      dailyWriteLimit: limit === "" ? null : Number(limit),
       ...(newSupportAgent ? { createOnly: true } : {}),
     }, "Agent permissions saved.");
     if (saved) close();
@@ -65,6 +67,9 @@ function AgentForm({ agent, busy, save, close, zendeskTicket }: {
     <label>Allowed Zendesk tickets<textarea name="zendeskTickets" placeholder="zendesk:sandbox:42"
       defaultValue={agent?.zendesk_tickets.join("\n") ?? zendeskTicket} /></label>
     <p>Enter one ticket target per line. An empty list blocks Zendesk access. Sending a reply still requires approval.</p>
+    <label>Daily write limit<input name="dailyWriteLimit" type="number" min={0} max={100_000} step={1}
+      defaultValue={agent?.daily_write_limit ?? ""} aria-describedby="daily-write-limit-help" /></label>
+    <p id="daily-write-limit-help">Leave blank for unlimited. Enter zero to pause dispatch while proposals stay open for review. The budget resets at midnight UTC.</p>
     <label className="biz-check"><input name="practiceOnly" type="checkbox" defaultChecked={agent?.practice_only ?? true} disabled={newSupportAgent} />Practice only</label>
     <p>{newSupportAgent ? "After rehearsal, edit permissions to enable live proposals." : "Clear practice only to let this agent submit actions for approval."}</p>
     <label className="biz-check"><input name="paused" type="checkbox" defaultChecked={agent?.paused} />Pause agent</label>
@@ -87,6 +92,9 @@ export function AgentDirectory({ agents, activity, admin, busy, save, zendeskTic
       <div className="biz-heading"><h3>{agent.agent_id}</h3><span className="ops-state">{agent.paused ? "Paused" : agent.practice_only ? "Practice only" : "Live proposals"}</span></div>
       <dl className="biz-fields"><div><dt>Owner</dt><dd>{agent.owner}</dd></div><div><dt>Permitted actions</dt><dd>{agent.allowed_kinds.map((kind) => actionNames[kind]).join(", ") || "None"}</dd></div>
         <div><dt>Zendesk ticket access</dt><dd>{agent.zendesk_tickets.join("\n") || "None"}</dd></div>
+        <div><dt>Daily writes reserved (UTC)</dt><dd>{agent.daily_write_limit === null
+          ? `${agent.writes_reserved_today} · Unlimited`
+          : `${agent.writes_reserved_today} of ${agent.daily_write_limit}`}</dd></div>
         <div><dt>Last proposal</dt><dd>{agent.last_activity ? new Date(agent.last_activity).toLocaleString() : "No proposals yet"}</dd></div></dl>
       {blocks.length > 0 && <div className="biz-form"><h4>Recent blocked actions</h4><ul className="biz-timeline">
         {blocks.map((item) => <li key={item.id}><strong>{item.note}</strong><span>{new Date(item.created_at).toLocaleString()}</span></li>)}
