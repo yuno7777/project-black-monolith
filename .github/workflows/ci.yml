@@ -96,6 +96,7 @@ jobs:
         run: |
           cargo install cargo-audit --locked --version 0.22.1
           cargo audit
+          cargo audit --no-fetch --file ../crates/pbm-secret-boundary/Cargo.lock
       - name: Verify the durable outbox (spool / redeliver / dead-letter)
         if: runner.os == 'Linux'
         run: bash fixtures/verify_outbox.sh
@@ -296,6 +297,21 @@ jobs:
         # Ephemeral per-run credentials; nothing here is a real secret, and
         # .env is gitignored so none of it can be committed.
         run: bash scripts/generate_secrets.sh
+      - name: Validate deployment profiles
+        env:
+          MCP_SHIELD_INTERNAL_URL: https://shield.example.test
+          VECTOR_ANCHOR_INTERNAL_URL: https://vector.example.test
+          TRACE_AUDIT_INTERNAL_URL: https://trace.example.test
+          OPERATOR_TOKENS_JSON: '{"test-admin":{"role":"admin","tenant_id":"default","token":"fixture-only-operator-token"}}'
+          MONOLITH_ALERT_WEBHOOK_URL: https://alerts.example.test
+          MONOLITH_ALERT_WEBHOOK_SECRET: fixture-only-webhook-signing-value
+          DATABASE_ADMIN_URL: postgresql://migrator@database.example.test/ledger?sslmode=verify-full
+          DATABASE_URL: postgresql://runtime@database.example.test/ledger?sslmode=verify-full
+        run: |
+          for profile in lean standard team; do
+            ./monolith deploy "$profile" --check
+            ./monolith deploy "$profile" --managed-database --check
+          done
       - name: Bring the stack up
         shell: bash
         run: |

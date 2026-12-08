@@ -3,6 +3,7 @@ import type { BusinessAction } from "@/lib/business-policy";
 export const actionNames: Record<BusinessAction["kind"], string> = {
   refund: "Issue refund",
   customer_reply: "Send customer reply",
+  zendesk_status: "Change Zendesk ticket status",
   crm_update: "Update CRM record",
   invoice_review: "Record invoice review",
 };
@@ -22,6 +23,9 @@ export function ActionPreview({ action }: { action: BusinessAction }) {
     case "customer_reply":
       fields = [["Recipient", action.recipient], ["Message", action.body]];
       if (action.afterRefundId) fields.push(["Required refund", action.afterRefundId]);
+      break;
+    case "zendesk_status":
+      fields = [["Ticket", action.recipient], ["Current status", action.fromStatus], ["New status", action.status]];
       break;
     case "crm_update":
       fields = [["Record", action.recordId], ["Field", action.field], ["New value", action.value]];

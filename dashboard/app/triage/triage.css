@@ -1,0 +1,43 @@
+.triage-links, .triage-queue-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+}
+
+.triage-queue-controls {
+  align-items: center;
+  margin-block: 0.5rem;
+}
+
+.triage-queue-controls label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.triage-reconcile {
+  display: grid;
+  justify-items: start;
+  gap: 0.75rem;
+  margin-block: 0.75rem;
+}
+
+.triage-reconcile label {
+  display: grid;
+  gap: 0.35rem;
+  width: min(100%, 32rem);
+}
+
+.triage-reconcile :is(select, textarea), .triage-queue-controls select {
+  padding: 0.5rem;
+  background: var(--card-2);
+  color: var(--ink);
+  border: 1px solid var(--line-strong);
+  border-radius: 0.4rem;
+  font: inherit;
+}
+
+.triage-reconcile :is(select, textarea) {
+  width: 100%;
+}

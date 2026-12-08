@@ -104,53 +104,76 @@ export function moduleStatsUrl(baseUrl: string, allowInsecureHttp: boolean): URL
   return moduleAdminUrl(baseUrl, "/stats", allowInsecureHttp);
 }
 
+type ModuleStats =
+  | { configured: true; reachable: true; body: Record<string, unknown> }
+  | { configured: boolean; reachable: false; status?: number; error?: string };
+
+const globalStats = globalThis as typeof globalThis & {
+  __monolithStatsRequests?: Map<string, { token: string | undefined; request: Promise<ModuleStats> }>;
+};
+
+export function discardModuleStats(endpoint: URL): void {
+  globalStats.__monolithStatsRequests?.delete(new URL("/stats", endpoint).href);
+}
+
+async function fetchModuleStats(target: URL, token: string | undefined): Promise<ModuleStats> {
+  try {
+    const response = await fetch(target, {
+      headers: token ? { authorization: `Bearer ${token}` } : undefined,
+      cache: "no-store",
+      signal: AbortSignal.timeout(1_500),
+    });
+    if (!response.ok) return { configured: true, reachable: false, status: response.status };
+    const body: unknown = await response.json();
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      throw new TypeError("Invalid module stats response");
+    }
+    return { configured: true, reachable: true, body: body as Record<string, unknown> };
+  } catch (error) {
+    return {
+      configured: true,
+      reachable: false,
+      error: error instanceof Error ? error.name : "request failed",
+    };
+  }
+}
+
+export async function readModuleStats(
+  baseUrl: string | undefined,
+  token: string | undefined,
+): Promise<ModuleStats> {
+  if (!baseUrl) return { configured: false, reachable: false };
+  const target = moduleStatsUrl(baseUrl, process.env.MONOLITH_ALLOW_INSECURE_MODULE_HEALTH === "true");
+  if (!target || (token && !isBearerToken(token))) {
+    return { configured: true, reachable: false, error: "unsafe configuration" };
+  }
+  // Share only overlapping probes for the same URL and credential. Every
+  // subsequent read sees a new snapshot, including after an outage or mutation.
+  const pending = (globalStats.__monolithStatsRequests ??= new Map());
+  const key = target.href;
+  const existing = pending.get(key);
+  if (existing && existing.token === token) return existing.request;
+  const request = fetchModuleStats(target, token);
+  const entry = { token, request };
+  pending.set(key, entry);
+  try {
+    return await request;
+  } finally {
+    if (pending.get(key) === entry) pending.delete(key);
+  }
+}
+
 export async function moduleRuntimeHealth(
   module: string,
   baseUrl: string | undefined,
   token: string | undefined,
 ): Promise<ModuleRuntimeHealth> {
-  if (!baseUrl) {
-    return {
-      module,
-      configured: false,
-      reachable: false,
-      outbox_pending: 0,
-      outbox_dead_letter: 0,
-    };
-  }
-  const target = moduleStatsUrl(
-    baseUrl,
-    process.env.MONOLITH_ALLOW_INSECURE_MODULE_HEALTH === "true",
-  );
-  if (!target || (token && !isBearerToken(token))) {
-    return {
-      module,
-      configured: true,
-      reachable: false,
-      outbox_pending: 0,
-      outbox_dead_letter: 0,
-      error: "unsafe configuration",
-    };
+  const stats = await readModuleStats(baseUrl, token);
+  if (!stats.reachable) {
+    return { module, ...stats, outbox_pending: 0, outbox_dead_letter: 0 };
   }
   try {
-    const headers: Record<string, string> = {};
-    if (token) headers.authorization = `Bearer ${token}`;
-    const response = await fetch(target, {
-      headers,
-      cache: "no-store",
-      signal: AbortSignal.timeout(1_500),
-    });
-    if (!response.ok) {
-      return {
-        module,
-        configured: true,
-        reachable: false,
-        outbox_pending: 0,
-        outbox_dead_letter: 0,
-        status: response.status,
-      };
-    }
-    const body = (await response.json()) as Record<string, unknown>;
+    const { body } = stats;
     const deliveryRaw =
       body.delivery && typeof body.delivery === "object" && !Array.isArray(body.delivery)
         ? (body.delivery as Record<string, unknown>)
@@ -386,6 +409,7 @@ export async function replayDeadLetters(tenantId: string): Promise<DeadLetterRep
             status: response.status,
           };
         }
+        discardModuleStats(target);
         const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
         const replayed = Number(
           body.replayed ?? body.requeued ?? body.outbox_replayed ?? 0,

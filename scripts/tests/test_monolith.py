@@ -1,4 +1,6 @@
+import hashlib
 import io
+import json
 import os
 import sys
 import tempfile
@@ -11,9 +13,45 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from generate_secrets import SECRET_NAMES
 from monolith import main
 from monolith_wrap import find_mcp_shield, load_dotenv
+from verify_deployment import MANIFEST, SCHEMA
 
 
 class MonolithCliTests(unittest.TestCase):
+    def test_verifies_release_bytes_and_live_migration_checksums(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=True):
+            root = Path(directory)
+            migration = "supabase/migrations/01_apply.sql"
+            paths = {SCHEMA: b"schema", migration: b"select 1;"}
+            for name, content in paths.items():
+                file = root / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(content)
+            files = {name: hashlib.sha256(content).hexdigest() for name, content in paths.items()}
+            manifest = root / MANIFEST
+            manifest.write_text(json.dumps({"version": "1.2.3", "commit": "a" * 40, "files": files}), encoding="utf-8")
+            digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+            runtime = {
+                "release": {"version": "1.2.3", "commit": "a" * 40,
+                            "schema_sha256": files[SCHEMA], "manifest_sha256": digest},
+                "database": True,
+                "migrations": {"01_apply.sql": files[migration]},
+                "modules": [{"module": name, "reachable": True} for name in ("mcp-shield", "vector-anchor", "trace-audit")],
+            }
+            args = ["verify-deployment", "--version", "1.2.3", "--manifest-sha256", digest]
+            with patch("monolith.REPO_ROOT", root), patch("verify_deployment.deployed_runtime", return_value=runtime) as api:
+                with redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(main(args), 0)
+                self.assertTrue(json.loads(output.getvalue())["checks"]["migration_checksums"]["ok"])
+                runtime["migrations"]["01_apply.sql"] = "0" * 64
+                with redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(main(args), 1)
+                self.assertEqual(json.loads(output.getvalue())["checks"]["migration_checksums"]["changed"], 1)
+                (root / SCHEMA).write_bytes(b"edited")
+                with redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(main(args), 1)
+                self.assertFalse(json.loads(output.getvalue())["checks"]["installed_release"]["ok"])
+                self.assertEqual(api.call_count, 2)
+
     def test_init_creates_private_config_and_preserves_it_on_retry(self):
         with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()) as output:
             root = Path(directory)

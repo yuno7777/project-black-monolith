@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from src.stream_proxy import MAX_OLLAMA_LINE_BYTES, _ollama_stream
+from src.stream_proxy import MAX_OLLAMA_LINE_BYTES, _backend_stream, _ollama_stream
 
 
 def config():
@@ -11,6 +11,26 @@ def config():
         ollama_base_url="http://model.internal",
         ollama_model="test-model",
     )
+
+
+def test_mock_capture_skips_only_pacing(monkeypatch):
+    sleeps = []
+
+    async def record_sleep(seconds):
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", record_sleep)
+    cfg = SimpleNamespace(model_backend="mock")
+
+    async def collect(stream):
+        return [token async for token in stream]
+
+    streamed = asyncio.run(collect(_backend_stream("Summarize the policy", 4, cfg)))
+    assert sleeps == [0.02] * 4
+    sleeps.clear()
+    captured = asyncio.run(collect(_backend_stream("Summarize the policy", 4, cfg, pace_mock=False)))
+    assert captured == streamed
+    assert not sleeps
 
 
 def test_ollama_backend_rejects_http_errors_before_streaming():

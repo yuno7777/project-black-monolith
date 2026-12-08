@@ -143,7 +143,8 @@ async def collect() -> list[str]:
     cfg = load_config()
     tokens: list[str] = []
     for prompt in NORMAL_PROMPTS:
-        async for tok in _backend_stream(prompt, 80, cfg):
+        # Baseline counts do not depend on simulated time between mock tokens.
+        async for tok in _backend_stream(prompt, 80, cfg, pace_mock=False):
             tokens.append(tok)
     return tokens
 

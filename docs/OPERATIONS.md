@@ -194,3 +194,61 @@ the active tenant's RLS context.
    trail before coordinating outside the dashboard.
 5. Re-run the deterministic evaluation profile after any detector or policy
    change; use the real profile only when its external backends are available.
+## Verify downloaded evidence
+
+Forensics, business case, GitHub approval, and agent incident downloads all
+include a SHA-256 digest of the JSON body. Configure a dedicated
+`MONOLITH_EVIDENCE_SIGNING_SECRET` of at least 32 characters on the dashboard
+to sign exports with HMAC-SHA256. The same key verifies them offline. Keep the
+key with the evidence custodian and retain the appropriate key for historical
+exports if the signing key is rotated.
+
+```bash
+node dashboard/scripts/verify-evidence.mjs path/to/evidence.json
+```
+
+The command requires a valid signature by default. Use `--allow-unsigned`
+only for checksum checks on knowingly unsigned exports. A checksum can
+detect accidental changes. A valid HMAC authenticates the bundle to the
+holder of the signing key. The tool reports these results separately and
+exits with status 1 if verification fails or 2 if the input cannot be read.
+Verification runs locally and accepts JSON files up to 16 MiB.
+
+## Pause an agent during an incident
+
+Sign in as an admin and open **Operations → Agent incident controls**.
+Inspect the exact agent ID before pausing. The panel shows recent events,
+GitHub and business action metadata, current VectorAnchor source grants,
+and active session revocations for the signed-in tenant. Use **Export incident
+evidence** to save the displayed categories and pause history as JSON.
+The export contains ledger and action IDs and scope identifiers. It omits
+document text, proposal text, and connector credentials.
+
+Enter a reason and choose **Pause agent and revoke sessions**. The dashboard
+records the actor and time, revokes configured workload sessions for that agent,
+and includes recent sessions seen in the ledger or pending approvals. The
+authenticated request check uses the live pause on every session, including
+new sessions. A provider write already admitted under the session lock can
+finish before the pause commits. Later approvals cannot contact the provider.
+MCP-Shield checks the configured agent and session before accepting tool
+calls and refreshes that decision on its polling interval. It blocks tool
+calls in enforce mode if the scoped decision is unavailable. Deployments
+without a complete MCP identity still use the session snapshot. This control
+uses the existing revocation API, so the event envelope is unchanged.
+
+The admin who pauses an agent starts as its incident owner. In **Agent incident
+controls**, choose **Next owner**, write a **Handoff reason**, and select **Hand
+off incident**. The list contains administrators configured for the same tenant
+and the signed-in admin. The recipient can open the agent from **Incidents
+assigned to you**. Refresh assignments to pick up a handoff from another admin.
+If the pause or its owner changes while the form is open, inspect the agent
+again before submitting. The signed incident evidence includes the current owner
+and the 25 most recent handoffs, with both owners, the operator, and the reason.
+
+Review the active pause and enter a **Recovery note** after rotating affected
+credentials. Choose **Sign off and resume**. The note, operator, and timestamp
+appear in pause history and the signed evidence download. If another operator
+changes the pause before signoff, inspect it again before resuming.
+Resume allows new authorized sessions. Existing revoked sessions
+require explicit restoration through their session incident. Source grants
+and provider outcomes remain visible for review.

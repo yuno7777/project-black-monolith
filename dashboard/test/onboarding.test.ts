@@ -13,6 +13,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { GET as onboardingGet, POST as onboardingPost } from "../app/api/onboarding/route";
+import { GET as setupSessionGet } from "../app/api/onboarding/session/route";
+import { GET as operationsGet } from "../app/api/operations/route";
 import { GET as sessionsGet } from "../app/api/sessions/route";
 import { clearMemoryEvents, normalizeEvent, persistEvents } from "../lib/event-store";
 
@@ -91,6 +93,7 @@ test("the onboarding routes refuse an unauthenticated caller", async () => {
 
     const sessions = await sessionsGet(new Request("http://localhost/api/sessions"));
     assert.equal(sessions.status, 401);
+    assert.equal((await setupSessionGet(new Request("http://localhost/api/onboarding/session"))).status, 401);
 
     const write = await onboardingPost(
       new Request("http://localhost/api/onboarding", {
@@ -100,6 +103,130 @@ test("the onboarding routes refuse an unauthenticated caller", async () => {
       }),
     );
     assert.equal(write.status, 401);
+  });
+});
+
+test("session verification uses exact agent, session and tenant and excludes startup and errors", async () => {
+  await withEnv(operators(), async () => {
+    clearMemoryEvents();
+    const base = "http://localhost/api/onboarding/session";
+    const session = "setup-run";
+    const url = `${base}?agent_id=support&session_id=${session}`;
+    assert.equal((await setupSessionGet(asOperator(VIEWER_TOKEN, base))).status, 422);
+    assert.equal((await setupSessionGet(asOperator(VIEWER_TOKEN, `${base}?agent_id=support&session_id=bad%20id`))).status, 422);
+    const event = (module: string, eventType: string, fields: Record<string, unknown> = {}) => normalizeEvent({
+      event_id: randomUUID(), timestamp_ms: Date.now(), module, event_type: eventType, severity: "info",
+      tenant_id: "tenant-a", agent_id: "support", session_id: session, ...fields,
+    });
+    try {
+      await persistEvents([
+        event("trace-audit", "service_start"),
+        event("trace-audit", "upstream_stream_error"),
+        event("mcp-shield", "baseline_registered", { agent_id: "another-agent" }),
+        event("mcp-shield", "baseline_registered", { session_id: "another-session" }),
+        event("vector-anchor", "retrieval"),
+      ]);
+      await persistEvents([event("mcp-shield", "baseline_registered", { tenant_id: "tenant-b" })]);
+      const tracked = await setupSessionGet(asOperator(VIEWER_TOKEN, url));
+      assert.equal(tracked.status, 200);
+      assert.equal(tracked.headers.get("cache-control"), "private, no-store");
+      assert.deepEqual(await tracked.json(), {
+        agent_id: "support",
+        session_id: session,
+        modules: [
+          { module: "mcp-shield", events: 0, protected_events: 0 },
+          { module: "vector-anchor", events: 1, protected_events: 1 },
+          { module: "trace-audit", events: 2, protected_events: 0 },
+        ],
+      });
+      await persistEvents([event("trace-audit", "generation_completed")]);
+      const updated = await (await setupSessionGet(asOperator(VIEWER_TOKEN, url))).json();
+      assert.equal(updated.modules.find((layer: { module: string }) => layer.module === "trace-audit").protected_events, 1);
+    } finally {
+      clearMemoryEvents();
+    }
+  });
+});
+
+test("dashboard readiness treats stdio MCP as a host check", async () => {
+  await withEnv({ ...operators(), TRACE_AUDIT_INTERNAL_URL: "http://127.0.0.1:8312", MCP_SHIELD_INTERNAL_URL: undefined }, async () => {
+    await withStubbedFetch(() => Response.json({ status: "ok" }), async () => {
+      const body = await (await onboardingGet(asOperator(VIEWER_TOKEN))).json();
+      assert.equal(body.stack.reachable, true);
+      assert.equal(body.steps[0].state, "ready");
+      assert.match(body.steps[0].detail, /VectorAnchor, TraceAudit/);
+    });
+    await withStubbedFetch((url) => new URL(url).port === "8312"
+      ? Response.json({ error: "fixture unavailable" }, { status: 503 })
+      : Response.json({ status: "ok" }), async () => {
+      const body = await (await onboardingGet(asOperator(VIEWER_TOKEN))).json();
+      assert.equal(body.stack.reachable, false);
+      assert.equal(body.steps[0].state, "blocked");
+      assert.match(body.steps[0].detail, /TraceAudit.*HTTP 503/);
+      assert.equal(body.steps[0].action.label, "./monolith doctor");
+    });
+  });
+});
+
+test("concurrent readiness views share a module probe and retry after a failure", async () => {
+  await withEnv({ ...operators(), TRACE_AUDIT_INTERNAL_URL: undefined, MCP_SHIELD_INTERNAL_URL: undefined }, async () => {
+    let probes = 0;
+    await withStubbedFetch(async (url, init) => {
+      assert.equal(url, "http://127.0.0.1:8001/stats");
+      assert.equal(new Headers(init?.headers).get("authorization"), `Bearer ${MODULE_TOKEN}`);
+      const attempt = ++probes;
+      await new Promise((resolve) => setImmediate(resolve));
+      return attempt === 1 ? new Response(null, { status: 503 }) : Response.json({ documents: 7, pending: 3 });
+    }, async () => {
+      const [setup, ops] = await Promise.all([
+        onboardingGet(asOperator(VIEWER_TOKEN)),
+        operationsGet(asOperator(VIEWER_TOKEN, "http://localhost/api/operations")),
+      ]);
+      assert.equal((await setup.json()).corpus.error, "status 503");
+      assert.equal((await ops.json()).runtimes.find((module: {module: string}) => module.module === "vector-anchor").status, 503);
+      assert.equal(probes, 1);
+
+      const fresh = await (await onboardingGet(asOperator(VIEWER_TOKEN))).json();
+      assert.equal(fresh.corpus.documents, 7);
+      assert.equal(probes, 2);
+    });
+  });
+});
+
+test("corpus seeding discards an in-flight pre-seed stats snapshot", async () => {
+  await withEnv({ ...operators(), TRACE_AUDIT_INTERNAL_URL: undefined, MCP_SHIELD_INTERNAL_URL: undefined }, async () => {
+    let probes = 0;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    let answerOriginal!: (value: Response) => void;
+    const original = new Promise<Response>((resolve) => { answerOriginal = resolve; });
+    await withStubbedFetch((url) => {
+      if (url.endsWith("/admin/seed-demo")) return Response.json({ added: 7, total: 7 });
+      assert.ok(url.endsWith("/stats"));
+      if (++probes === 1) {
+        markStarted();
+        return original;
+      }
+      return Response.json({ documents: 7 });
+    }, async () => {
+      const initial = onboardingGet(asOperator(VIEWER_TOKEN));
+      await started;
+      try {
+        const seeded = await onboardingPost(new Request("http://localhost/api/onboarding", {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${ADMIN_TOKEN}` },
+          body: JSON.stringify({ action: "seed-corpus" }),
+        }));
+        assert.equal(seeded.status, 200);
+        const fresh = onboardingGet(asOperator(VIEWER_TOKEN));
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(probes, 2);
+        assert.equal((await (await fresh).json()).corpus.documents, 7);
+      } finally {
+        answerOriginal(Response.json({ documents: 0 }));
+        await initial;
+      }
+    });
   });
 });
 

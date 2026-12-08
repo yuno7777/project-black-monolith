@@ -192,7 +192,7 @@ async fn main() -> Result<()> {
                 );
             }
         }
-        let revocation_poller = outbox::spawn_revocation_poller();
+        let revocation_poller = outbox::spawn_revocation_poller().await;
         flusher.await?;
         if let Some(poller) = revocation_poller {
             poller.abort();
@@ -222,7 +222,7 @@ async fn main() -> Result<()> {
     let flusher = outbox::spawn_flusher();
     // The breaker trips from other layers' detections, so an idle proxy must
     // still learn about its session's revocation.
-    let revocation_poller = outbox::spawn_revocation_poller();
+    let revocation_poller = outbox::spawn_revocation_poller().await;
 
     let result = proxy::run(server_cmd, config).await;
 

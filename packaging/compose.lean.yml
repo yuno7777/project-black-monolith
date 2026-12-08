@@ -1,0 +1,8 @@
+services:
+  dashboard:
+    environment:
+      MONOLITH_DISABLE_AUTH: "false"
+      MONOLITH_ALLOW_INSECURE_MODULE_HEALTH: "false"
+      MCP_SHIELD_INTERNAL_URL: ${MCP_SHIELD_INTERNAL_URL:?set the external MCP-Shield HTTPS URL}
+      VECTOR_ANCHOR_INTERNAL_URL: ${VECTOR_ANCHOR_INTERNAL_URL:?set the external VectorAnchor HTTPS URL}
+      TRACE_AUDIT_INTERNAL_URL: ${TRACE_AUDIT_INTERNAL_URL:?set the external TraceAudit HTTPS URL}

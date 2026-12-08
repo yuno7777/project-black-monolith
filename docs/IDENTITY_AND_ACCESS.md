@@ -132,9 +132,28 @@ tenant-scoped ingest credential. A revoked session returns HTTP 403 and an
 unavailable ledger returns HTTP 503. This protects new requests. An operation
 already admitted may finish while revocation is being recorded.
 
-For rotation, add the new token digest for the same tuple, restart the services,
-switch the workload to the new token, and remove the old digest. Revoke the
-session from the investigation queue to stop all its credentials at once.
+An optional integer `expires_at` is the UTC Unix time in seconds when a
+credential stops being admitted. Older entries without a deadline remain
+valid. Deploy expiry-aware dashboard and module builds before adding this
+field. Older builds reject grant arrays containing it. Keep expired grants
+out of any rollback configuration. Credential expiry
+controls request admission. Retire the session to invalidate its queued
+provider approvals as well.
+
+Rotate a credential by provisioning a new token on a new session ID for the
+same agent. Roll out the updated grant array to the dashboard and workload
+services, then verify a protected request on the replacement session. In
+**Operations → Agent incident controls**, inspect the agent and permanently
+retire its previous session with a reason. Retiring immediately blocks its
+credentials and pending approvals through the authoritative ledger. Remove
+the retired grant from service configuration and remove the token from the
+workload's secret store. Investigations can restore incident quarantines.
+Retirement requires a new session.
+
+To offboard an entire agent, pause it first, retire each remaining workload
+session, then remove its credentials and provider or source assignments.
+The operations inventory shows configured session IDs, credential counts,
+rotation deadlines, and retirement evidence without credential digests.
 
 `EVENT_INGEST_TOKENS_JSON` is tenant-first:
 

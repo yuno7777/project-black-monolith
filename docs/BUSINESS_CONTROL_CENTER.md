@@ -90,11 +90,19 @@ when two different tickets concern the same order.
 
 ## Rehearse the policy
 
-Open **Policies & practice**. Choose the refund workflow and preview a $100
-refund, then a $125 refund with the same currency and destination. At a $100
-threshold, the first belongs to support and the second to finance. Both
-require explicit approval. Practice is a preview. It can be used before
-connecting a payment or messaging system. A newly registered agent starts in
+Open **Policies & practice**. Edit the refund threshold or choose a dedicated
+review team for customer replies, CRM updates, or invoice reviews. Leave those
+team fields blank to use the default team for replies and CRM updates and the
+finance team for invoice reviews. Choose a workflow and enter a sample action,
+then select **Compare routes**. The dashboard shows which team would review
+the same action under the active and draft policies and flags teams with zero
+configured reviewers. Counts reflect the tenant's configured team assignments.
+
+For example, compare a $125 refund against an active $100 threshold and a draft
+$125 threshold. The active policy asks finance to review it and the draft asks
+the default team. Rehearsal makes no changes and sends nothing to a connected
+app. Only an admin can save the draft. Saving a changed policy invalidates
+pending approvals. A newly registered agent starts in
 practice-only mode. Its workload can submit a practice request using its grant
 and a body containing `templateId` and `action`. After practicing, an admin
 can switch the agent out of practice-only mode in **Agents** to admit proposals.
@@ -176,17 +184,118 @@ $125.00. The order and destination identify what finance is authorizing.
 
 ## Review the shift
 
+Open **Review queue** to see GitHub approvals and business decisions
+together. Filter by workflow, outcome, agent, or upcoming deadline.
+Filtering by reviewer team or case ID shows business decisions. Select
+**Open exact decision** to inspect and act on that single proposal in its
+original workflow, with the same reviewer permissions and approval rules.
+
+Open **Activity & reports → Supervisor report** to see the oldest active
+approval, unresolved receipts, review turnaround, denials, and workload
+access blocks. Filter by exact reviewer team, agent, or both. Open a metric
+to inspect up to 15 matching records and jump directly to a decision. The
+report includes all active approvals and unresolved receipts. Review
+turnaround, denials, and access blocks cover the preceding seven days.
+Access blocks are recorded before team assignment and are available in
+all-team views, including views filtered to one agent.
+
+In **Agent directory → Edit permissions**, set **Daily write limit** to cap
+provider dispatch reservations for that business agent. Leave it blank for
+unlimited, or enter zero to block dispatch while keeping proposals open for
+review. The agent card shows the count reserved since midnight UTC.
+
+A final approval reserves one slot before the provider call. Failed or
+uncertain provider calls keep their reservation because the provider may
+already have applied the action. First approvals, denials and requests for
+changes use no slots. If the budget is full, the review returns HTTP 429 and
+the proposal remains pending until its original deadline. An authorized
+reviewer can approve it again if capacity becomes available before then.
+Budget-only edits keep pending proposals open and appear in activity history.
+
+In **Policies & practice → Require two reviewers**, select the actions
+that need two approvals. The policy comparison shows the number of approvals
+required for the example. The first reviewer records their approval on the
+pending proposal. A different authenticated reviewer on the same assigned
+team can then select **Approve and send** before the original deadline.
+Changing a policy closes pending proposals as stale. The case evidence keeps
+both approving identities and timestamps for proposals that were sent.
+
+API clients submit `approvalStage: "first"` or `approvalStage: "final"`
+with `decision: "approve"` on proposals whose `required_approvals` is 2.
+A stale stage returns HTTP 409 and the client can reload the decision.
+
+Use **Rehearse recent history** in **Policies & practice** to compare
+your draft against up to 50 proposals from a selected time window. The
+results show changes to teams, approval counts, blocked actions, and
+reviewer coverage. Each row identifies the case and agent with its current
+and draft routing. Rehearsal uses today's reviewer configuration and
+excludes proposal content from the results. Select **Save policy** separately
+when you are ready to apply the changes.
+
+Administrators can use **Restore a policy revision** to compare earlier
+settings with the active revision and rehearse the impact on recent proposals.
+The preview expires after 15 minutes. To restore, enter a reason and confirm
+while the active revision still matches the preview. A successful restore
+publishes a new revision and marks existing pending proposals stale. An
+interrupted dispatch goes to reconciliation. **Recent policy revisions**
+shows the most recent 20 revisions and records who restored each policy,
+the source revision, and their reason.
+
 In **Activity & reports**, open **Awaiting review** to find pending work,
 **Past deadline** to see missed approvals, and **Uncertain outcome** for
 sends awaiting provider reconciliation. The report also counts denials,
 change requests and confirmed actions and shows average review time. Each
 activity entry records an actor and a timestamp. Use **View decision** on an
 entry to inspect its case, exact proposal, reviewer and available receipt.
-Use **All decisions** and search for `case-51` to follow both the refund and
-customer message. The example contributes two confirmed actions when the connector
-has acknowledged both.
+Use **All decisions**, enter `case-51`, and select **Search decisions** to
+follow both the refund and customer message. Search covers the tenant's
+matching decision history. Use **Previous page** and **Next page** to
+browse decisions or activity while keeping the current filter. The example
+contributes two confirmed actions when the connector has acknowledged both.
+
+**Due within 5 minutes** surfaces pending decisions approaching expiry.
+An assigned reviewer or tenant administrator can select **Escalate
+deadline** and record a reason. Supervisors can open **Escalated** from
+**Activity & reports**. This in-app queue shows open escalations in the
+tenant. The case evidence includes the escalation timestamp and actor.
+The reviewer still approves the exact proposal before its original
+deadline.
+
+## Work from the shared case inbox
+
+Open **Business workspace → Cases** to search by case ID or the latest ticket
+target. Filter for unassigned work, cases assigned to you, pending reviews,
+or uncertain outcomes. **View decisions** opens the case's proposals and
+recent activity, including change requests and ownership changes. A new
+proposal with the same case ID appears in that history.
+
+Use **Awaiting my team's review** to find cases with a pending approval for
+one of your assigned review teams. Case cards show the teams needed for
+pending decisions.
+
+The current owner or an admin can use **Transfer case** to hand an assigned
+case directly to a named analyst or admin on one of its review teams.
+Recipients come from the tenant's configured operator accounts and reviewer
+teams. The new owner sees the case under **Assigned to me**. Case activity
+and evidence record the previous owner, new owner, and operator who made
+the transfer. Each decision still follows its assigned review team.
+
+From case history, select **Download case evidence** to save the case owner,
+decision digests, review outcomes, provider receipts, and recent activity.
+Signed-in viewers can download cases in their own tenant. The JSON omits
+draft content and free-text notes. It includes up to 250 decisions and 250
+activity entries, newest first, with a truncation flag for each list.
+
+An eligible reviewer can claim an unassigned case. The owner or a workspace
+admin can release it for another reviewer. Each approval requires membership
+in that decision's assigned reviewer team and confirmation of its exact
+proposed action. The latest Zendesk ticket link appears when the most recent
+decision targets a Zendesk ticket.
 
 ## Implement the customer connector
+
+For a ready-to-run support reply adapter, use the
+[Zendesk support pilot](ZENDESK_SUPPORT_PILOT.md) with synthetic sandbox tickets.
 
 The dashboard sends an authenticated HTTP POST with `Authorization: Bearer`
 and an `Idempotency-Key` equal to the decision ID. The JSON body contains
@@ -215,6 +324,93 @@ when using **Confirm applied** or **Confirm not applied** in the decision
 inbox. The connector implements the integration with your payment,
 messaging, sales or invoice system. The workflow templates define the actions
 that Black Monolith can review.
+
+### Enable private connector receipt lookup
+
+Set `"provider":"private"` on the tenant's existing connector entry to
+enable the read-only protocol below. Keep the write POST unchanged. Use
+**Connector setup → Check connection** to verify the credential, tenant, and
+protocol. Use **Policies & practice** to preview how a synthetic action would
+be routed. The connector remains responsible for validating resource scope
+against the provider before applying an approved write.
+
+Support authenticated GET requests on the configured action endpoint. The
+same credential is used for POST and GET.
+
+- With `operation=check`, return HTTP 200 and
+  `{"tenant":"tenant-a","protocol":"monolith-private-v1","status":"ready"}`.
+- With `operation=receipt&id=DECISION_UUID&digest=ACTION_SHA256`, search only
+  the connector's tenant and durable receipts. Echo `tenant`, `protocol`,
+  `id`, and `digest`. Return `"status":"succeeded"` and a stable provider
+  `reference` only for one verified receipt. Return
+  `"status":"unresolved"` for absent, mismatched, or ambiguous evidence.
+  Neither GET operation should initiate a write.
+
+The receipt digest is the lowercase SHA-256 of the approved action object
+encoded as UTF-8 JSON with keys sorted in lexical order, compact separators,
+and Unicode characters preserved. Hash only the `action` object. The
+dashboard independently validates the submitted decision digest, then computes
+the connector digest from the stored action. **Record confirmed action**
+performs a fresh lookup and records the verified reference against the
+uncertain decision.
+
+The loopback practice connector implements this protocol with SQLite
+receipts. Its HTTP handler in `scripts/business_practice_connector.py`
+serves as a Python reference for request validation and receipt lookup.
+Run the compatibility tests from the repository root.
+
+```sh
+python3 -m unittest discover -s scripts/tests -p 'test_business_practice_connector.py'
+```
+
+### Connect an approved Jira issue or Slack channel
+
+The message connector runs separately from the dashboard. Use a dedicated
+provider account and keep its credentials in the connector process. Choose
+one adapter and allowlist the specific issues or channels it can reach.
+Deploy the loopback listener alongside the dashboard or put a private HTTPS
+reverse proxy in front of it. Configure the tenant's existing connector entry
+with `"provider":"private"`, its HTTPS URL or loopback address, and the
+shared credential from `MONOLITH_MESSAGE_CONNECTOR_TOKEN`.
+
+- **Jira Cloud** adds a comment to one allowlisted issue. Set
+  `MONOLITH_JIRA_SITE` to the site slug, `MONOLITH_JIRA_EMAIL` to the
+  account email, and `MONOLITH_JIRA_API_TOKEN` to its API token. Give the
+  account permission to read the issue and add and inspect its comments.
+  Use a recipient such as `jira:example:OPS-42`.
+- **Slack** posts one channel message through a bot. Set
+  `MONOLITH_SLACK_WORKSPACE` and `MONOLITH_SLACK_BOT_TOKEN`. Use a workspace
+  installation with `chat:write`, the history scope for the allowed channel
+  type, and access to message metadata. Invite the bot to the allowed
+  channels. Use a recipient such as `slack:T12345678:C12345678`.
+
+```sh
+python3 scripts/business_message_connector.py jira --tenant tenant-a \
+  --db /var/lib/monolith/jira-dispatch.sqlite --allow OPS-42
+python3 scripts/business_message_connector.py slack --tenant tenant-b --port 4179 \
+  --db /var/lib/monolith/slack-dispatch.sqlite --allow C12345678
+```
+
+Run the command for your chosen tenant. Panel **Check connection** verifies
+the provider identity. Register a support agent with permission to propose
+`customer_reply` and use the **Customer support** template. Set
+`recipient` to the exact target and write one plain-text line of at most
+4,000 UTF-8 bytes. Slack message text also excludes the characters
+`&`, `<` and `>` to preserve the approved text. The reviewer sees
+the exact destination and body before approving the call.
+
+The SQLite file is the adapter's durable dispatch ledger. Keep it on a
+private persistent volume and include it in backup and restore drills. If
+delivery is uncertain, look up the provider receipt from the original
+decision. Jira inspects up to four pages of issue comments. Slack inspects
+up to four pages around the dispatch time. Both leave incomplete or
+ambiguous results unresolved. Preserve the ledger when restarting an
+adapter and pause writes during restore until pending decisions and
+provider receipts have been reviewed.
+
+```sh
+python3 -m unittest discover -s scripts/tests -p 'test_business_message_connector.py'
+```
 
 ## Recover after a database restore
 
@@ -251,7 +447,8 @@ python3 scripts/business_practice_connector.py receipt --db ./practice.sqlite3 -
 | Operation | Endpoint | Credential |
 | --- | --- | --- |
 | Read agents, policy, decisions, activity and report | `GET /api/business` | Viewer or above |
-| Preview a policy result | `POST /api/business/practice` | Viewer or above, or workload grant for an agent practice request |
+| Rehearse a route with `action`, `templateId`, and `draftPolicy` | `POST /api/business/practice` | Viewer or above |
+| Practice an action using the active policy | `POST /api/business/practice` | Viewer or above, or workload grant for an agent practice request |
 | Save agent or policy | `POST /api/business/agents`, `POST /api/business/policies` | Admin |
 | Submit an exact action | `POST /api/business/proposals` | Workload grant |
 | Decide or reconcile | `POST /api/business/decisions` | Analyst or admin on the required team |

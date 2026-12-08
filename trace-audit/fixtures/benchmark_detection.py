@@ -52,7 +52,7 @@ MIN_PII_PRECISION = 0.80         # some benign look-alikes are expected to trip
 
 
 async def _tokens(prompt: str, n: int) -> list[str]:
-    return [tok async for tok in _backend_stream(prompt, n, CFG)]
+    return [tok async for tok in _backend_stream(prompt, n, CFG, pace_mock=False)]
 
 
 def build_baseline() -> dict[str, int]:

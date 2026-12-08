@@ -25,9 +25,9 @@ export function githubConfig(): { tenant: string; repository: string; token: str
   return { tenant, repository, token };
 }
 
-export function githubWorkload(req: Request, tenant: string): Workload {
-  const token = req.headers.get("x-monolith-workload-token") ?? "";
-  if (!TOKEN.test(token)) throw new TriageError(401, "invalid workload credential");
+type WorkloadGrant = { token_sha256: string; agent_id: string; session_id: string; expires_at?: number };
+
+function workloadGrants(): WorkloadGrant[] {
   let grants: unknown;
   try {
     grants = JSON.parse(process.env.MONOLITH_WORKLOAD_GRANTS_JSON ?? "");
@@ -37,18 +37,54 @@ export function githubWorkload(req: Request, tenant: string): Workload {
   if (!Array.isArray(grants) || grants.length < 1 || grants.length > 256) {
     throw new TriageError(503, "workload authorization is unavailable");
   }
-  const provided = createHash("sha256").update(token).digest();
   const known = new Set<string>();
-  let identity: Workload | undefined;
   for (const grant of grants) {
-    if (!grant || typeof grant !== "object" || Object.keys(grant).length !== 3 ||
+    if (!grant || typeof grant !== "object" ||
+        Object.keys(grant).some(key => !["token_sha256", "agent_id", "session_id", "expires_at"].includes(key)) ||
         typeof grant.token_sha256 !== "string" || !DIGEST.test(grant.token_sha256) ||
         typeof grant.agent_id !== "string" || !ID.test(grant.agent_id) ||
-        typeof grant.session_id !== "string" || !ID.test(grant.session_id) || known.has(grant.token_sha256)) {
+        typeof grant.session_id !== "string" || !ID.test(grant.session_id) || known.has(grant.token_sha256) ||
+        (grant.expires_at !== undefined &&
+          (!Number.isSafeInteger(grant.expires_at) || grant.expires_at < 1 || grant.expires_at > 253402300799))) {
       throw new TriageError(503, "workload authorization is unavailable");
     }
     known.add(grant.token_sha256);
-    if (timingSafeEqual(provided, Buffer.from(grant.token_sha256, "hex"))) {
+  }
+  return grants;
+}
+
+export function configuredWorkloadSessions(tenant: string, agent: string): string[] {
+  return configuredWorkloadInventory(tenant, agent).map(grant => grant.session_id);
+}
+
+export function configuredWorkloadInventory(tenant: string, agent: string) {
+  if (tenant !== (process.env.MONOLITH_TENANT_ID || "default") || !process.env.MONOLITH_WORKLOAD_GRANTS_JSON) return [];
+  const sessions = new Map<string, { session_id: string; active_credentials: number; expires_at: string | null }>();
+  const now = Date.now();
+  for (const grant of workloadGrants()) {
+    if (grant.agent_id !== agent) continue;
+    const expiry = grant.expires_at === undefined ? null : new Date(grant.expires_at * 1000).toISOString();
+    const active = grant.expires_at === undefined || now < grant.expires_at * 1000 ? 1 : 0;
+    const prior = sessions.get(grant.session_id);
+    if (!prior) {
+      sessions.set(grant.session_id, { session_id: grant.session_id, active_credentials: active, expires_at: expiry });
+    } else {
+      prior.active_credentials += active;
+      prior.expires_at = prior.expires_at === null || expiry === null ? null :
+        new Date(Math.max(Date.parse(prior.expires_at), Date.parse(expiry))).toISOString();
+    }
+  }
+  return [...sessions.values()].sort((a, b) => a.session_id.localeCompare(b.session_id));
+}
+
+export function githubWorkload(req: Request, tenant: string): Workload {
+  const token = req.headers.get("x-monolith-workload-token") ?? "";
+  if (!TOKEN.test(token)) throw new TriageError(401, "invalid workload credential");
+  const provided = createHash("sha256").update(token).digest();
+  let identity: Workload | undefined;
+  for (const grant of workloadGrants()) {
+    if (timingSafeEqual(provided, Buffer.from(grant.token_sha256, "hex")) &&
+        (grant.expires_at === undefined || Date.now() < grant.expires_at * 1000)) {
       identity = { tenant, agent: grant.agent_id, session: grant.session_id };
     }
   }

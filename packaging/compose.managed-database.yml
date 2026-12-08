@@ -1,0 +1,11 @@
+services:
+  dashboard-migrator:
+    depends_on: !reset {}
+    environment:
+      DATABASE_URL: ${DATABASE_ADMIN_URL:?set the managed migration connection}
+  dashboard:
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?set the managed runtime connection}
+  alert-dispatcher:
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?set the managed runtime connection}

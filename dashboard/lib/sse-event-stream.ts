@@ -1,9 +1,9 @@
-import { getBroker } from "@/lib/event-ingest";
+import { getBroker, type EventSessionScope } from "@/lib/event-ingest";
 import { listRecentEvents } from "@/lib/event-store";
 import type { MonolithEvent } from "@/lib/types";
 
 interface EventBrokerLike {
-  subscribe(tenantId: string, subscriber: (event: MonolithEvent) => void): () => void;
+  subscribe(tenantId: string, subscriber: (event: MonolithEvent) => void, scope?: EventSessionScope): () => void;
 }
 
 export const MAX_REPLAY_BUFFERED_EVENTS = 2_048;
@@ -14,6 +14,7 @@ export function createEventStream(
   broker: EventBrokerLike = getBroker(),
   loadHistory: (tenantId: string, afterEventId?: string) => Promise<MonolithEvent[]> =
     (id, cursor) => listRecentEvents(id, 500, cursor),
+  scope?: EventSessionScope,
 ): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
   let cleanup: (closeController?: boolean) => void = () => {};
@@ -43,6 +44,12 @@ export function createEventStream(
 
       const safeEnqueue = (chunk: string) => {
         if (closed) return;
+        // A scoped client re-reads the ledger on reconnect. Close slow streams
+        // instead of retaining a queue of redundant invalidations.
+        if (scope && (controller.desiredSize ?? 0) <= 0) {
+          cleanup();
+          return;
+        }
         try {
           controller.enqueue(encoder.encode(chunk));
         } catch {
@@ -64,9 +71,15 @@ export function createEventStream(
         safeEnqueue(`id: ${event.event_id}\ndata: ${JSON.stringify(event)}\n\n`);
       };
 
-      let replaying = true;
+      let replaying = !scope;
       let bufferedLive: MonolithEvent[] = [];
       const sendLive = (event: MonolithEvent) => {
+        if (scope) {
+          if (event.agent_id === scope.agentId && event.session_id === scope.sessionId) {
+            safeEnqueue("data: {}\n\n");
+          }
+          return;
+        }
         if (replaying) {
           if (bufferedLive.length >= MAX_REPLAY_BUFFERED_EVENTS) {
             safeEnqueue(`event: system\ndata: {"error":"live replay buffer exceeded; reconnect"}\n\n`);
@@ -78,11 +91,18 @@ export function createEventStream(
           send(event);
         }
       };
-      unsubscribe = broker.subscribe(tenantId, sendLive);
+      unsubscribe = broker.subscribe(tenantId, sendLive, scope);
       keepAlive = setInterval(() => safeEnqueue(`: keep-alive\n\n`), 15000);
       req.signal.addEventListener("abort", abort, { once: true });
       if (req.signal.aborted) {
         cleanup();
+        return;
+      }
+
+      if (scope) {
+        // The client reads an exact ledger snapshot after subscribing, including
+        // after reconnects. A scoped stream only invalidates that snapshot.
+        safeEnqueue(": subscribed\n\n");
         return;
       }
 

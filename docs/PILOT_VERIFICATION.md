@@ -1,8 +1,70 @@
 # GitHub triage pilot verification
 
 The release remains a pilot candidate. Local verification uses PostgreSQL 17 and
-a GitHub API stub. A dedicated GitHub test repository and green hosted CI are
-required for the pilot-ready designation.
+loopback GitHub and Zendesk fixtures. Live acceptance requires the dedicated
+test environments and credentials described in the provider guides.
+
+## Combined pilot candidate
+
+[PR #137](https://github.com/yuno7777/project-black-monolith/pull/137) at
+`4dcbb14f9a5fac8ce4eb1322e63d74941ac3b788` passed 35 hosted checks. The
+[Compose integration job](https://github.com/yuno7777/project-black-monolith/actions/runs/47387103793/job/145238702984)
+passed 14 circuit-breaker assertions and completed module volume backup,
+restore, and re-backup. The [real-model job](https://github.com/yuno7777/project-black-monolith/actions/runs/47387104100)
+also passed. The [packaging workflow](https://github.com/yuno7777/project-black-monolith/actions/runs/47387103635)
+assembled five artifacts from the PR merge commit, whose file tree matched
+the candidate commit.
+
+A locally assembled `0.4.0-drill.4` source bundle and Linux x86-64 portable
+bundle each passed `init`, all five `doctor` checks, and all six `wrap`
+assertions. The ledger recorded four events across MCP-Shield, TraceAudit,
+and VectorAnchor. The portable bundle used the executable built by hosted CI.
+The extracted source passed clean install, upgrade, restart, backup restore,
+rollback, and roll-forward. The GitHub fixture recorded one initial reply
+with zero duplicate writes. Restore preserved the agent pause, workload
+revocations, policy revisions, document grants, and approval history.
+
+Download the exact hosted artifacts using the packaging run ID.
+
+```sh
+gh run download 47387103635 --repo yuno7777/project-black-monolith --dir ./pilot-artifacts
+for artifact in ./pilot-artifacts/black-monolith-*; do
+  (cd "$artifact" && sha256sum -c *.sha256)
+done
+```
+
+The [GitHub triage quickstart](GITHUB_TRIAGE_QUICKSTART.md#record-live-acceptance-evidence)
+and [Zendesk pilot guide](ZENDESK_SUPPORT_PILOT.md) describe the remaining
+live-provider checks. The packaging and recovery evidence above applies to
+the stated commit.
+
+### Local benchmark results
+
+Run the benchmark from the same Linux checkout with the native stack and a
+disposable PostgreSQL 17 database running on loopback.
+
+```sh
+MONOLITH_DASHBOARD_BASE=http://127.0.0.1:3000 bash scripts/run_benchmarks.sh
+```
+
+Use the dashboard port selected at startup. The run returned HTTP 201 with
+five scorecards, and an authenticated read confirmed all five at `4dcbb14`.
+The checked-in synthetic detector corpora returned these counts and timings.
+
+| Detector | Detected positives | False positives | Per-operation p95 |
+| --- | ---: | ---: | ---: |
+| MCP-Shield description sanitizer | 5/7 | 0/7 | 3.363 µs |
+| MCP-Shield schema fingerprint | 4/4 | 0/4 | |
+| TraceAudit PII scanner | 6/6 | 0/9 | |
+| TraceAudit reasoning divergence | 4/4 | 0/36 | 161.6 µs |
+| VectorAnchor frequency anomaly | 3/4 | 0/60 | 538.7 µs |
+
+A separate VectorAnchor HTTP comparison used 35 labelled questions from
+public workflow documentation. Hash returned a relevant top-three result
+for 28/35 questions at 34.406 ms p95. CPU MiniLM returned 31/35 at 242.971 ms
+p95. Both returned zero restricted documents or IDs across 41 scoped
+requests each. The configured rollout gates are 90% top-three relevance and
+150 ms p95. Hash remains the deployment default.
 
 | Gate | Local result |
 | --- | --- |
@@ -119,7 +181,7 @@ restored Chroma database was readable by the service's UID 10001. Backup
 refused an attached running container, and restore refused a corrupted archive
 and existing destination volumes. Hosted CI now includes the round-trip on
 volumes populated by the Compose integration run. The complete Compose stack
-still awaits that run on a host with sufficient storage.
+passed this round-trip in the combined candidate's hosted CI.
 
 ## Live acceptance runner rehearsal
 

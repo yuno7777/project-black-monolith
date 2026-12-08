@@ -1,11 +1,10 @@
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { computeEvidenceIntegrity } from "./evidence-integrity.mjs";
 import type { PoolClient } from "pg";
 import { withTenantDb } from "@/lib/db";
 import { getMemoryEventsForTenant } from "@/lib/event-store";
 import type {
   AuditEntry,
   EvidenceBundle,
-  EvidenceIntegrity,
   Incident,
   IncidentStatus,
   MonolithEvent,
@@ -47,6 +46,7 @@ export function circuitBreakerMinLayers(): number {
 }
 
 export class IncidentInputError extends Error {}
+export class WorkloadSessionRetiredError extends Error {}
 
 // --- In-memory fallback stores for unit tests when DATABASE_URL is unset ----
 
@@ -484,14 +484,24 @@ export async function isSessionRevoked(tenantId: string, agentId: string, sessio
 
 export async function sessionRevokedIn(db: PoolClient, tenantId: string, agentId: string, sessionId: string) {
   const result = await db.query(
-    `select 1 from monolith.revoked_sessions
-      where tenant_id = $1 and agent_id = $2 and session_id = $3 and restored_at is null`,
+    `select 1 from monolith.agent_incident_pauses
+      where tenant_id = $1 and agent_id = $2 and resumed_at is null
+      union all
+      select 1 from monolith.revoked_sessions
+      where tenant_id = $1 and agent_id = $2 and session_id = $3 and restored_at is null limit 1`,
     [tenantId, agentId, sessionId],
   );
   return result.rows.length > 0;
 }
 
+export async function lockAgent(db: PoolClient, tenantId: string, agentId: string, exclusive = false) {
+  const key = JSON.stringify(["agent-incident", tenantId, agentId]);
+  if (exclusive) await db.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [key]);
+  else await db.query("select pg_advisory_xact_lock_shared(hashtextextended($1, 0))", [key]);
+}
+
 export async function lockSession(db: PoolClient, tenantId: string, agentId: string, sessionId: string) {
+  await lockAgent(db, tenantId, agentId);
   const key = JSON.stringify([tenantId, agentId, sessionId]);
   await db.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [key]);
 }
@@ -617,6 +627,15 @@ export async function restoreSession(
 
   return withTenantDb(cleanTenant, async (db) => {
     await lockSession(db, cleanTenant, cleanAgent, cleanSession);
+    const retired = await db.query(`select 1 from monolith.revoked_sessions
+      where tenant_id=$1 and agent_id=$2 and session_id=$3 and retired_at is not null`,
+    [cleanTenant, cleanAgent, cleanSession]);
+    if (retired.rowCount) throw new WorkloadSessionRetiredError("this workload session was permanently retired");
+    const paused = await db.query(
+      "select 1 from monolith.agent_incident_pauses where tenant_id=$1 and agent_id=$2 and resumed_at is null",
+      [cleanTenant, cleanAgent],
+    );
+    if (paused.rowCount) return false;
     const result = await db.query(
       `update monolith.revoked_sessions
           set restored_at = now()
@@ -886,105 +905,7 @@ export async function sessionForEvent(eventId: string, tenantId: string): Promis
 
 // --- Cryptographically signed forensic evidence bundles (DASH-4) ------------
 
-export function canonicalizeJson(value: unknown): string {
-  if (value === null || typeof value !== "object") {
-    return JSON.stringify(value);
-  }
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => canonicalizeJson(item)).join(",")}]`;
-  }
-  const obj = value as Record<string, unknown>;
-  const keys = Object.keys(obj)
-    .filter((key) => obj[key] !== undefined)
-    .sort();
-  const entries = keys.map((key) => `${JSON.stringify(key)}:${canonicalizeJson(obj[key])}`);
-  return `{${entries.join(",")}}`;
-}
-
-export function computeEvidenceIntegrity(
-  bundleWithoutIntegrity: Record<string, unknown>,
-  env: NodeJS.ProcessEnv = process.env,
-): EvidenceIntegrity {
-  const canonical = canonicalizeJson(bundleWithoutIntegrity);
-  const canonicalSha256 = createHash("sha256").update(canonical, "utf8").digest("hex");
-  // Only a dedicated evidence key signs a bundle. Falling back to the alert
-  // webhook secret would reuse one key for two unrelated purposes, so a
-  // compromise of the webhook signing path would also forge evidence.
-  const secret = env.MONOLITH_EVIDENCE_SIGNING_SECRET?.trim() || "";
-  if (secret.length >= 32 && !/[\r\n\0]/.test(secret)) {
-    const signature = createHmac("sha256", secret).update(canonical, "utf8").digest("hex");
-    return {
-      algorithm: "HMAC-SHA256",
-      canonical_sha256: canonicalSha256,
-      signature,
-    };
-  }
-  return {
-    algorithm: "SHA-256",
-    canonical_sha256: canonicalSha256,
-    signature: null,
-  };
-}
-
-export interface EvidenceVerification {
-  /** The bundle body is byte-for-byte the one that was signed. */
-  intact: boolean;
-  /** The bundle carries a signature, and it matches the configured key. */
-  authenticated: boolean;
-  /** Why verification did not succeed, in words a reader can act on. */
-  reason: string;
-}
-
-/**
- * Check an evidence bundle against the configured signing key.
- *
- * Without this, nothing in the product could tell a forged bundle from a
- * genuine one: the exporter computed a signature and nothing ever checked
- * it. `intact` says the body still hashes to the recorded digest;
- * `authenticated` says the signature verifies under the evidence key. A
- * bundle exported without a signing key is intact but not authenticated, and
- * a consumer must be able to tell those apart.
- */
-export function verifyEvidenceIntegrity(
-  bundle: EvidenceBundle,
-  env: NodeJS.ProcessEnv = process.env,
-): EvidenceVerification {
-  const { integrity, ...body } = bundle;
-  if (!integrity || typeof integrity !== "object") {
-    return { intact: false, authenticated: false, reason: "the bundle carries no integrity block" };
-  }
-  const canonical = canonicalizeJson(body);
-  const canonicalSha256 = createHash("sha256").update(canonical, "utf8").digest("hex");
-  if (canonicalSha256 !== integrity.canonical_sha256) {
-    return {
-      intact: false,
-      authenticated: false,
-      reason: "the bundle contents do not match the recorded digest",
-    };
-  }
-  if (!integrity.signature) {
-    return {
-      intact: true,
-      authenticated: false,
-      reason: "the bundle was exported without a signing key, so it is not authenticated",
-    };
-  }
-  const secret = env.MONOLITH_EVIDENCE_SIGNING_SECRET?.trim() || "";
-  if (secret.length < 32 || /[\r\n\0]/.test(secret)) {
-    return {
-      intact: true,
-      authenticated: false,
-      reason: "no usable evidence signing key is configured, so the signature cannot be checked",
-    };
-  }
-  const expected = createHmac("sha256", secret).update(canonical, "utf8").digest("hex");
-  const matches =
-    expected.length === integrity.signature.length
-    && timingSafeEqual(Buffer.from(expected, "utf8"), Buffer.from(integrity.signature, "utf8"));
-  return matches
-    ? { intact: true, authenticated: true, reason: "the bundle is intact and its signature verifies" }
-    : { intact: true, authenticated: false, reason: "the signature does not match the bundle contents" };
-}
+export { verifyEvidenceIntegrity } from "./evidence-integrity.mjs";
 
 export async function exportIncidentEvidence(
   eventId: string,

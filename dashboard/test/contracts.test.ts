@@ -13,6 +13,7 @@ import {
 import { BenchmarkInputError, normalizeRun } from "../lib/benchmark-store";
 import { decodeIncidentCursor, IncidentInputError } from "../lib/incident-store";
 import { normalizeEvent } from "../lib/event-store";
+import { EventBroker } from "../lib/event-ingest";
 import { authenticateIngest } from "../lib/ingest-auth";
 import { authenticateOperatorToken, operatorCookie } from "../lib/operator-auth";
 import { requireOperator, requireSameOrigin, requestOrigin } from "../lib/route-auth";
@@ -901,6 +902,30 @@ test("external identity metadata requires secure transport", async () => {
   delete process.env.OPERATOR_OIDC_JWKS_URL;
 });
 
+test("the event broker delivers only to the event tenant and exact session", () => {
+  const broker = new EventBroker();
+  const deliveries: string[] = [];
+  const scope = { agentId: "agent-a", sessionId: "session-a" };
+  broker.subscribe("tenant-a", () => deliveries.push("tenant"));
+  const unsubscribe = broker.subscribe("tenant-a", () => deliveries.push("session"), scope);
+  broker.subscribe("tenant-b", () => deliveries.push("other tenant"), scope);
+  const emit = (agent_id: string, session_id: string) =>
+    broker.ingest(normalizeEvent({
+      event_id: randomUUID(), tenant_id: "tenant-a",
+      module: "mcp-shield", event_type: "probe", agent_id, session_id,
+    }));
+
+  emit("agent-a", "session-b");
+  emit("agent-b", "session-a");
+  const matching = emit("agent-a", "session-a");
+  broker.ingest(matching);
+  unsubscribe();
+  broker.subscribe("tenant-a", () => deliveries.push("replacement"), scope);
+  unsubscribe();
+  emit("agent-a", "session-a");
+  assert.deepEqual(deliveries, ["tenant", "tenant", "tenant", "session", "tenant", "replacement"]);
+});
+
 test("event streams release broker subscriptions when readers cancel", async () => {
   let subscriber: ((event: ReturnType<typeof normalizeEvent>) => void) | undefined;
   let unsubscribeCalls = 0;
@@ -926,6 +951,55 @@ test("event streams release broker subscriptions when readers cancel", async () 
 
   assert.equal(unsubscribeCalls, 1);
   assert.ok(subscriber, "the broker was subscribed before history replay");
+});
+
+test("scoped event streams only invalidate the selected session without replay", async () => {
+  let subscriber: ((event: ReturnType<typeof normalizeEvent>) => void) | undefined;
+  let historyReads = 0;
+  let unsubscribeCalls = 0;
+  const stream = createEventStream(
+    new Request("http://localhost/api/events?agent_id=agent-a&session_id=session-a"),
+    "tenant-a",
+    {
+      subscribe(tenantId, callback) {
+        assert.equal(tenantId, "tenant-a");
+        subscriber = callback;
+        return () => { unsubscribeCalls++; };
+      },
+    },
+    async () => {
+      historyReads++;
+      return [];
+    },
+    { agentId: "agent-a", sessionId: "session-a" },
+  );
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  try {
+    assert.equal(decoder.decode((await reader.read()).value), ": subscribed\n\n");
+    const emit = (agent_id: string, session_id: string) => subscriber!(
+      normalizeEvent({ module: "mcp-shield", event_type: "probe", agent_id, session_id }),
+    );
+    let invalidated = false;
+    const update = reader.read().then(({ value }) => {
+      invalidated = true;
+      return decoder.decode(value);
+    });
+    emit("agent-b", "session-a");
+    emit("agent-a", "session-b");
+    await Promise.resolve();
+    assert.equal(invalidated, false);
+    emit("agent-a", "session-a");
+    assert.equal(await update, "data: {}\n\n");
+    emit("agent-a", "session-a");
+    emit("agent-a", "session-a");
+    assert.equal(decoder.decode((await reader.read()).value), "data: {}\n\n");
+    assert.equal((await reader.read()).done, true);
+  } finally {
+    await reader.cancel();
+  }
+  assert.equal(unsubscribeCalls, 1);
+  assert.equal(historyReads, 0);
 });
 
 test("event streams replay history before buffered live events without duplicates", async () => {
@@ -1751,6 +1825,25 @@ test("evidence bundles can be verified, and an unsigned one says so", async () =
   assert.equal(verifyEvidenceIntegrity(webhookOnly).authenticated, false);
 
   delete process.env.MONOLITH_ALERT_WEBHOOK_SECRET;
+});
+
+test("downloaded evidence verifies after JSON serialization and rejects false signatures", async () => {
+  const { downloadEvidence } = await import("../lib/evidence-download");
+  const { computeEvidenceIntegrity, verifyEvidenceIntegrity } = await import("../lib/evidence-integrity.mjs");
+  const body = { schema: "fixture", exported_at: new Date("2026-12-08T00:00:00Z"), row: { private: undefined, count: 2 } };
+  const env = { MONOLITH_EVIDENCE_SIGNING_SECRET: "offline-fixture-key-for-the-test-only" };
+  const response = downloadEvidence(body, "fixture.json", computeEvidenceIntegrity(body, env));
+  const exported = await response.json();
+  assert.equal(response.headers.get("X-Monolith-Evidence-SHA256"), exported.integrity.canonical_sha256);
+  assert.equal(verifyEvidenceIntegrity(exported, env).authenticated, true);
+  const edited = { ...exported, row: { count: 3 } };
+  assert.equal(verifyEvidenceIntegrity(edited, env).intact, false);
+  edited.integrity = { ...exported.integrity, canonical_sha256: computeEvidenceIntegrity({
+    schema: exported.schema, exported_at: exported.exported_at, row: edited.row,
+  }, {}).canonical_sha256 };
+  assert.equal(verifyEvidenceIntegrity(edited, env).authenticated, false);
+  edited.integrity.signature = "é".repeat(64);
+  assert.equal(verifyEvidenceIntegrity(edited, env).intact, false);
 });
 
 test("the evidence export rejects a malformed event id instead of failing open", async () => {

@@ -26,10 +26,15 @@
 .biz-fields div { display: grid; grid-template-columns: minmax(7rem, 18%) minmax(0, 1fr); gap: 10px; }
 .biz-fields dt { color: var(--ink-dim); }
 .biz-fields dd { margin: 0; font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.biz-history-scroll { max-width: 100%; overflow-x: auto; }
+.biz-history-table { width: 100%; min-width: 36rem; border-collapse: collapse; text-align: left; font-size: 13px; }
+.biz-history-table :is(th, td) { padding: 0.65rem; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
+.biz-history-table tbody th span { display: block; color: var(--ink-dim); font-weight: normal; }
 .biz-primary, .biz-metrics button { border-radius: 8px; padding: 8px 13px; }
 .biz-primary { border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink); font-weight: 650; cursor: pointer; }
 .biz-metrics button { border-color: var(--line); background: var(--card); }
-.biz-metrics button:hover { background: var(--card-2); }
+.biz-metrics button:hover, .biz-metrics button[aria-pressed=true] { background: var(--card-2); }
+.biz-metrics button[aria-pressed=true] { border-color: var(--accent); }
 .biz-metrics strong { display: block; margin-top: 5px; font-size: 22px; color: var(--ink); }
 .biz-result, .biz-confirm { border-top: 1px solid var(--line); padding-top: 12px; }
 .biz-notice { color: var(--ok); }
@@ -38,3 +43,5 @@
 .biz-timeline li { padding: 12px 0; border-bottom: 1px solid var(--line); font-size: 13px; gap: 4px; }
 .biz-timeline button, .biz-panel > button { justify-self: start; }
 @media (max-width: 600px) { .biz-fields div { grid-template-columns: 1fr; gap: 4px; } }
+
+.biz-case-id { overflow-wrap: anywhere; min-width: 0; }

@@ -67,9 +67,60 @@ def test_admin_source_routes_authenticate_and_bind_tenant(tmp_path, monkeypatch)
         assert client.get(route).status_code == 401
         assert client.get(route, headers=admin | {"x-monolith-tenant-id": "other"}).status_code == 403
         grant = {"agent": "support", "source": "manual", "allowed": True}
-        assert client.post(route, headers=admin, json=grant).status_code == 200
+        assert client.post(route, headers=admin, json=grant | {"expected_allowed": False}).status_code == 200
+        stale = client.post(route, headers=admin, json=grant | {"allowed": False, "expected_allowed": False})
+        assert stale.status_code == 409
         assert client.get(route, headers=admin).json()["grants"] == [{"agent": "support", "source": "manual"}]
         assert client.post("/retrieve", headers={"x-monolith-agent-id": "support"},
                            json={"query": "private text"}).status_code == 401
-        assert client.post(route, headers=admin, json=grant | {"allowed": False}).status_code == 200
+        assert client.post(route, headers=admin, json=grant | {"allowed": False, "expected_allowed": True}).status_code == 200
         assert client.get(route, headers=admin).json()["grants"] == []
+
+
+def test_competing_source_changes_apply_one_current_preview(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from src.source_access import SourceAccess
+
+    path = tmp_path / "policy.sqlite3"
+    SourceAccess(path)
+
+    def grant():
+        return SourceAccess(path).set("tenant", "agent", "docs", True, expected_allowed=False)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        attempts = [pool.submit(grant) for _ in range(2)]
+        assert sorted(attempt.result() for attempt in attempts) == [False, True]
+    assert SourceAccess(path).grants("tenant") == [("agent", "docs")]
+
+
+def test_temporary_grants_expire_and_legacy_reader_never_sees_them(tmp_path, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+
+    from src.source_access import SourceAccess
+
+    path = tmp_path / "policy.sqlite3"
+    # Start with a database written by the prior release.
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("create table grants (tenant text,agent text,source text, primary key (tenant,agent,source))")
+        db.execute("insert into grants values ('tenant','agent','docs'), ('other','agent','docs')")
+    accesses = SourceAccess(path)
+    monkeypatch.setattr("src.source_access.time", lambda: 100)
+    assert accesses.set("tenant", "agent", "docs", True, expires_at=200, expected_allowed=True, expected_expires_at=None)
+    assert accesses.active_grants("tenant") == [("agent", "docs", 200)]
+    assert accesses.grants("other") == [("agent", "docs")]
+    assert not accesses.set("tenant", "agent", "docs", True, expires_at=300, expected_allowed=True, expected_expires_at=100)
+    assert accesses.set("tenant", "agent", "docs", True, expected_allowed=True)
+    assert accesses.active_grants("tenant") == [("agent", "docs", 200)]
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("select source from grants where tenant='tenant'").fetchall() == []
+    snapshot = tmp_path / "restore.sqlite3"
+    shutil.copy2(path, snapshot)
+    monkeypatch.setattr("src.source_access.time", lambda: 200)
+    assert not SourceAccess(snapshot).grants("tenant")
+    assert not accesses.set("tenant", "agent", "docs", True, expires_at=300, expected_allowed=True, expected_expires_at=200)
+    assert not accesses.set("tenant", "agent", "docs", True)
+    assert not accesses.grants("tenant")
+    assert accesses.set("tenant", "agent", "docs", True, expires_at=None, expected_allowed=False, expected_expires_at=None)
+    assert accesses.active_grants("tenant") == [("agent", "docs", None)]

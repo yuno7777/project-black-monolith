@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
-import { businessDispatcher, reviewerTeams } from "../lib/business-connector";
+import { businessDispatcher, checkPrivateConnector, lookupPrivateReceipt, reviewerTeams } from "../lib/business-connector";
 import { businessBody, businessOperator, businessWorkload } from "../lib/business-http";
 
 const tenant = "shop";
@@ -76,4 +76,38 @@ test("workspace rejects demo identity and caller-supplied authorization fields",
   await assert.rejects(businessOperator(req, "viewer"), /authentication/);
   assert.throws(() => businessWorkload(req), /authentication/);
   await assert.rejects(businessBody(req, ["action"]), /unexpected/);
+});
+
+test("private connector verifies tenant, exact action digest, and receipt shape using only GET", async t => {
+  env(t, "MONOLITH_BUSINESS_CONNECTORS_JSON", JSON.stringify([{ tenant, token, url, provider: "private" }]));
+  const reply = { kind: "customer_reply" as const, recipient: "customer-1", body: "Hello — customer.\n" };
+  const digest = createHash("sha256").update('{"body":"Hello — customer.\\n","kind":"customer_reply","recipient":"customer-1"}').digest("hex");
+  const context = { tenant, protocol: "monolith-private-v1" };
+  const receipt = { ...context, id, digest, status: "succeeded", reference: "support-111" };
+  const responses = [
+    { ...context, status: "ready" },
+    { ...receipt, status: "unresolved" },
+    { ...receipt, tenant: "other" },
+    { ...receipt, id: randomUUID() },
+    { ...receipt, digest: "0".repeat(64) },
+    { ...receipt, reference: "" },
+    receipt,
+  ];
+  const calls = t.mock.method(globalThis, "fetch", async (target: URL, init: RequestInit) => {
+    assert.equal(target.origin + target.pathname, url);
+    assert.equal(init.method ?? "GET", "GET");
+    assert.equal(init.redirect, "error");
+    assert.equal(new Headers(init.headers).get("authorization"), "Bearer " + token);
+    const query = Object.fromEntries(target.searchParams);
+    assert.deepEqual(query, responses.length === 7 ? { operation: "check" } : { operation: "receipt", id, digest });
+    return Response.json(responses.shift());
+  });
+  assert.deepEqual(await checkPrivateConnector(tenant), { protocol: "monolith-private-v1" });
+  assert.equal(await lookupPrivateReceipt(tenant, id, reply), null);
+  await assert.rejects(lookupPrivateReceipt(tenant, id, reply), /could not verify/);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await assert.rejects(lookupPrivateReceipt(tenant, id, reply), /invalid receipt/);
+  }
+  assert.equal(await lookupPrivateReceipt(tenant, id, reply), "support-111");
+  assert.equal(calls.mock.callCount(), 7);
 });

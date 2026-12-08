@@ -109,6 +109,8 @@ def validate() -> None:
         "/api/ingest",
         "/api/sessions/revoked",
         "/api/github/issues/{issue}",
+        "/api/onboarding/session",
+        "/api/business/cases/evidence",
         "/api/github/triage",
         "/api/github/triage/{id}",
         "/api/benchmarks",

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { rehearseBusinessHistory } from "../lib/business-history-rehearsal";
 import {
   BUSINESS_TEMPLATES,
   BusinessPolicyError,
@@ -67,4 +68,52 @@ test("each template restricts actions and the refund follow-up requires an expli
   assert.equal(practiceBusinessAction({ ...reply, afterRefundId: refundId }, policy, "refund").ok, true);
   assert.equal(practiceBusinessAction({ ...reply, afterRefundId: refundId }, policy, "sales").ok, false);
   assert.equal(practiceBusinessAction({ ...reply, afterRefundId: "not-a-decision" }, policy, "refund").ok, false);
+});
+
+test("dedicated action teams preserve fallbacks and the refund threshold", () => {
+  const draft = parseBusinessPolicy({ ...policy, actionTeams: { customer_reply: "customer-care", crm_update: "sales" } });
+  assert.equal(evaluateBusinessAction(parseBusinessAction(reply), draft).reviewerTeam, "customer-care");
+  const update = parseBusinessAction({ kind: "crm_update", recordId: "deal-9", field: "stage", value: "qualified" });
+  assert.equal(evaluateBusinessAction(update, draft).reviewerTeam, "sales");
+  const invoice = parseBusinessAction({ kind: "invoice_review", invoiceId: "inv-9", note: "Check discount" });
+  assert.equal(evaluateBusinessAction(invoice, draft).reviewerTeam, "finance");
+  const invoicePolicy = parseBusinessPolicy({ ...policy, actionTeams: { invoice_review: "accounts-payable" } });
+  assert.equal(evaluateBusinessAction(invoice, invoicePolicy).reviewerTeam, "accounts-payable");
+  assert.equal(evaluateBusinessAction(parseBusinessAction(refund), draft).reviewerTeam, "support");
+  assert.deepEqual(parseBusinessPolicy({ ...policy, actionTeams: {} }), policy);
+  for (const actionTeams of [{ refund: "finance" }, { customer_reply: "Support" }, { invoice_review: null }, []]) {
+    assert.throws(() => parseBusinessPolicy({ ...policy, actionTeams }), BusinessPolicyError);
+  }
+});
+
+test("two-reviewer policy validates and canonicalizes selected action kinds", () => {
+  const two = parseBusinessPolicy({ ...policy, twoReviewerActions: ["customer_reply", "refund"] });
+  assert.deepEqual(two.twoReviewerActions, ["refund", "customer_reply"]);
+  assert.equal(evaluateBusinessAction(parseBusinessAction(refund), two).requiredApprovals, 2);
+  assert.equal(evaluateBusinessAction(parseBusinessAction(refund), policy).requiredApprovals, 1);
+  assert.deepEqual(parseBusinessPolicy({ ...policy, twoReviewerActions: [] }), policy);
+  for (const twoReviewerActions of ["refund", ["refund", "refund"], ["unknown"], [null]]) {
+    assert.throws(() => parseBusinessPolicy({ ...policy, twoReviewerActions }), BusinessPolicyError);
+  }
+});
+
+test("historical rehearsal reports policy impact without returning proposal payloads", () => {
+  const draft = parseBusinessPolicy({ ...policy, currency: "EUR", defaultTeam: "uncovered",
+    twoReviewerActions: ["customer_reply"] });
+  const proposals = [
+    { action: refund, template_id: "refund" },
+    { action: { ...refund, currency: "EUR" }, template_id: "refund" },
+    { action: reply, template_id: "support" },
+    { action: { kind: "legacy" }, template_id: "support" },
+  ].map((row, index) => ({ ...row, id: String(index), case_id: "fixture-case",
+    agent_id: index === 3 ? "legacy-agent" : "active-agent", created_at: new Date("2026-12-01T00:00:00Z") }));
+  const result = rehearseBusinessHistory(proposals, policy, draft, new Map([["support", 1]]));
+  assert.deepEqual(result.summary, {
+    sampled: 4, changed: 3, teamChanged: 1, approvalsChanged: 1,
+    newlyBlocked: 1, newlyAllowed: 1, draftCoverageGaps: 2, unavailable: 1,
+  });
+  assert.deepEqual(result.affectedAgents, ["active-agent"]);
+  assert.deepEqual(result.rows.map(row => row.available ? row.changes : null),
+    [["blocked"], ["allowed"], ["reviewer_team", "approval_count"], null]);
+  assert.doesNotMatch(JSON.stringify(result), /order-5|original-payment-5|customer-5|Thank you/);
 });

@@ -38,6 +38,7 @@ export const config = {
     "/login",
     "/investigate/:path*",
     "/triage/:path*",
+    "/review/:path*",
     "/business/:path*",
     "/benchmarks/:path*",
     "/onboarding/:path*",

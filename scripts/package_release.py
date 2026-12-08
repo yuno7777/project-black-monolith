@@ -3,10 +3,11 @@
 import argparse
 import hashlib
 import json
-import re
 import subprocess
 import zipfile
 from pathlib import Path
+
+from release_version import DEFAULT_VERSION, validate_version
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -16,8 +17,7 @@ def git(*args):
 
 
 def build(revision, version, output):
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-z0-9.]+)?", version):
-        raise ValueError("Version must be a semantic version without path separators")
+    validate_version(version)
     commit = git("rev-parse", "--verify", revision + "^{commit}").decode().strip()
     entries = git("ls-tree", "-rz", "--full-tree", commit).split(b"\0")
     manifest = {"version": version, "commit": commit, "files": {}}
@@ -53,7 +53,7 @@ def build(revision, version, output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--revision", default="HEAD")
-    parser.add_argument("--version", default="0.3.0-rc.1")
+    parser.add_argument("--version", default=DEFAULT_VERSION)
     parser.add_argument("--output", type=Path, default=ROOT / "dist")
     args = parser.parse_args()
     print(build(args.revision, args.version, args.output))

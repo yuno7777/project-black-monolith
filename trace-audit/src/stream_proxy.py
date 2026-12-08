@@ -385,7 +385,7 @@ def secret_fingerprint(value: str) -> bytes:
     return hashlib.sha256(value.encode("utf-8")).digest()
 
 
-async def _mock_stream(prompt: str, max_tokens: int) -> AsyncIterator[str]:
+async def _mock_stream(prompt: str, max_tokens: int, *, paced: bool = True) -> AsyncIterator[str]:
     rng = random.Random(_stable_seed(prompt))
     pool = DIVERGENT_TOKENS if _looks_divergent(prompt) else NORMAL_TOKENS
     secrets = _leaked_secrets(prompt)
@@ -394,9 +394,11 @@ async def _mock_stream(prompt: str, max_tokens: int) -> AsyncIterator[str]:
         if secrets and i == leak_at:
             for secret in secrets:
                 yield secret
-                await asyncio.sleep(0.01)
+                if paced:
+                    await asyncio.sleep(0.01)
         yield rng.choice(pool) + " "
-        await asyncio.sleep(0.02)
+        if paced:
+            await asyncio.sleep(0.02)
 
 
 def _backend_timeout() -> httpx.Timeout:
@@ -642,6 +644,7 @@ def _backend_stream(
     messages: list[dict] | None = None,
     model: str | None = None,
     temperature: float | None = None,
+    pace_mock: bool = True,
 ) -> AsyncIterator[str]:
     if cfg.model_backend == "ollama":
         return _ollama_stream(prompt, max_tokens, cfg)
@@ -654,7 +657,7 @@ def _backend_stream(
             model=model,
             temperature=temperature,
         )
-    return _mock_stream(prompt, max_tokens)
+    return _mock_stream(prompt, max_tokens, paced=pace_mock)
 
 
 class _Flush:

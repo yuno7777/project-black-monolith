@@ -128,3 +128,30 @@ above hash. Set the deployment budgets through `--max-p95-ms` and
 and prints outcomes for both variants. The synthetic run exited 1 for both
 because each returned unsafe documents and the fixture lacked representative
 labels. The deployment default stays on hash.
+
+### Compare backends through the HTTP service
+
+On Linux with the locked VectorAnchor dependencies and the checksum-verified
+MiniLM model cached, run the comparison against an extracted source release.
+It starts each backend in a separate loopback process, loads matching source
+grants, and submits the same labelled queries through authenticated HTTP.
+
+```sh
+python vector-anchor/fixtures/compare_retrieval_http.py \
+  --release /path/to/extracted-release --output /tmp/retrieval-comparison.json
+```
+
+The bundled workload uses public documentation and synthetic private
+placeholders. For candidate evaluation, pass `--spec` with a representative
+dataset in the same format and `--dataset-review` with a JSON object
+containing the reviewer's identity in `reviewer` and the SHA-256 digest of
+that exact dataset in `dataset_sha256`. The record is an operator
+attestation. The report includes resource measurements, source-scope
+controls, and case IDs. It omits query and document text.
+
+The comparison checks 90% top-three relevance, no regression on first or
+top-three results, zero restricted references, and successful scope and
+authorization controls. Defaults are 150 ms HTTP p95 and 1,024 MiB peak RSS.
+Exit status 1 means the candidate is blocked, including runs without a
+dataset review. Passing the HTTP comparison provides evidence for a rollout
+review. The separate safety replay still applies before changing the backend.

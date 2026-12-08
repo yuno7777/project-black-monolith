@@ -7,6 +7,7 @@ import http.client
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -37,13 +38,14 @@ class WorkloadDenied(Exception):
         self.status = status
 
 
-def _grants(raw: str) -> dict[str, tuple[str, str]]:
+def _grants(raw: str) -> dict[str, tuple[str, str, int | None]]:
     entries = json.loads(raw)
     if not isinstance(entries, list) or not 1 <= len(entries) <= 256:
         raise ValueError("expected 1–256 workload grants")
     grants = {}
     for entry in entries:
-        if not isinstance(entry, dict) or set(entry) != {"token_sha256", "agent_id", "session_id"}:
+        required = {"token_sha256", "agent_id", "session_id"}
+        if not isinstance(entry, dict) or not required <= entry.keys() <= required | {"expires_at"}:
             raise ValueError("invalid workload grant fields")
         digest, agent, session = (entry[key] for key in ("token_sha256", "agent_id", "session_id"))
         if not all(isinstance(value, str) for value in (digest, agent, session)):
@@ -52,7 +54,14 @@ def _grants(raw: str) -> dict[str, tuple[str, str]]:
             raise ValueError("invalid or duplicate workload credential digest")
         if not _IDENTIFIER.fullmatch(agent) or not _IDENTIFIER.fullmatch(session):
             raise ValueError("invalid workload agent or session identifier")
-        grants[digest] = (agent, session)
+        expires_at = entry.get("expires_at")
+        if "expires_at" in entry:
+            if (isinstance(expires_at, bool) or not isinstance(expires_at, (int, float))
+                    or not 1 <= expires_at <= 253402300799
+                    or expires_at != int(expires_at)):
+                raise ValueError("invalid workload credential expiry")
+            expires_at = int(expires_at)
+        grants[digest] = (agent, session, expires_at)
     return grants
 
 
@@ -109,7 +118,9 @@ def authorize_workload(
     if identity is None:
         raise WorkloadDenied(401, "invalid workload credential")
 
-    agent, session = identity
+    agent, session, expires_at = identity
+    if expires_at is not None and time.time() >= expires_at:
+        raise WorkloadDenied(401, "invalid workload credential")
     for key, expected in ((TENANT_HEADER, tenant), (AGENT_HEADER, agent), (SESSION_HEADER, session)):
         if key in headers and headers[key] != expected:
             raise WorkloadDenied(403, "workload identity does not match its grant")

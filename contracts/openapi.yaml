@@ -6,6 +6,15 @@ info:
 servers:
   - url: http://127.0.0.1
 paths:
+  /api/deployment:
+    get:
+      operationId: readDeploymentVerification
+      security: [{ bearerAuth: [] }]
+      description: Read-only runtime release identity, module readiness, and applied migration checksums.
+      responses:
+        "200": { description: Deployment metadata for the signed-in operator. An unversioned deployment has no release identity. }
+        "401": { description: A signed-in operator is required. }
+        "403": { description: Operator authentication is disabled. }
   /retrieve:
     post:
       operationId: retrieveDocuments
@@ -69,8 +78,13 @@ paths:
                 agent: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }
                 source: { type: string, pattern: '^[a-zA-Z0-9_.-]{1,128}$' }
                 allowed: { type: boolean }
+                expected_allowed: { type: [boolean, 'null'], description: Reject a stale source access preview when supplied. }
+                expires_at: { type: [integer, 'null'], minimum: 1, maximum: 253402300799, description: UTC Unix seconds for temporary access. Explicit null sets indefinite access. Omit to preserve an existing deadline. }
+                expected_expires_at: { type: [integer, 'null'], minimum: 1, maximum: 253402300799, description: Reject a preview whose active deadline changed. }
       responses:
         "200": { description: Permission change committed. }
+        "409": { description: The source permission changed after preview, or source permissions are disabled. }
+        "422": { description: A grant field or requested deadline is invalid. }
   /admin/source-access/migrate:
     post:
       operationId: migrateDocumentSource
@@ -291,6 +305,477 @@ paths:
         "401": { description: The workload credential is invalid. }
         "403": { description: Workload claims conflict or the session is revoked. }
         "404": { description: The issue was not found. }
+  /api/github/policy:
+    get:
+      operationId: readGitHubWorkflowPolicy
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: agent
+          in: query
+          required: true
+          schema: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }
+      responses:
+        "200": { description: Current policy and publication revision for the agent. }
+    post:
+      operationId: changeGitHubWorkflowPolicy
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [agent, operation, policy]
+              additionalProperties: false
+              properties:
+                agent: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }
+                operation: { type: string, enum: [preview, publish] }
+                reviewer: { type: string, minLength: 1, maxLength: 128 }
+                expectedRevision: { type: integer, minimum: 0 }
+                policy:
+                  type: object
+                  required: [issueReads, actions, reviewers]
+                  additionalProperties: false
+                  properties:
+                    issueReads: { type: boolean }
+                    actions:
+                      type: array
+                      uniqueItems: true
+                      items: { type: string, enum: [reply, add_label, remove_label] }
+                    reviewers:
+                      type: array
+                      uniqueItems: true
+                      maxItems: 50
+                      items: { type: string, minLength: 1, maxLength: 128 }
+      responses:
+        "200": { description: Read-only comparison or newly published policy. }
+        "409": { description: The active revision changed after preview. }
+  /api/business:
+    get:
+      operationId: readBusinessWorkspace
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: view
+          in: query
+          description: Omit to read the full workspace. Case history requires caseId.
+          schema: { type: string, enum: [decisions, activity, case] }
+        - name: before
+          in: query
+          description: Cursor from the previous decision page.
+          schema: { type: string, format: uuid }
+        - name: activityBefore
+          in: query
+          description: Cursor from the previous activity page.
+          schema: { type: string, format: uuid }
+        - name: status
+          in: query
+          schema: { type: string, enum: [pending, dispatching, denied, changes_requested, succeeded, failed, uncertain, expired, stale, revoked, needs_review, due_soon, escalated] }
+        - name: id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: caseId
+          in: query
+          schema: { type: string, maxLength: 128 }
+        - name: search
+          in: query
+          description: Case-insensitive literal search across the decision ID, case, agent, review team, and receipt reference.
+          schema: { type: string, maxLength: 128 }
+      responses:
+        "200":
+          description: A tenant-scoped workspace or the requested history page. Decision pages contain up to 50 rows, and activity pages contain up to 100 rows.
+          headers:
+            Cache-Control:
+              schema: { type: string, const: "private, no-store" }
+        "422": { description: The view, filters, or pagination cursor is invalid. }
+  /api/business/policies/revisions:
+    get:
+      operationId: listBusinessPolicyRevisions
+      security:
+        - bearerAuth: []
+      responses:
+        "200": { description: The active business policy revision and up to 20 recent revisions for the tenant. }
+        "403": { description: Administrator role required. }
+    post:
+      operationId: stageOrRestoreBusinessPolicy
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  required: [operation, targetRevision]
+                  additionalProperties: false
+                  properties:
+                    operation: { const: preview }
+                    targetRevision: { type: integer, minimum: 0 }
+                - type: object
+                  required: [operation, stageId, reason]
+                  additionalProperties: false
+                  properties:
+                    operation: { const: restore }
+                    stageId: { type: string, format: uuid }
+                    reason: { type: string, minLength: 1, maxLength: 500 }
+      responses:
+        "200": { description: A 15-minute rollback preview or the newly published revision. }
+        "403": { description: Administrator role required. }
+        "409": { description: The preview expired or was consumed, or the active policy changed. }
+        "422": { description: The rollback request is invalid. }
+  /api/business/practice/history:
+    post:
+      operationId: rehearseBusinessPolicyHistory
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [draftPolicy]
+              additionalProperties: false
+              properties:
+                draftPolicy:
+                  type: object
+                  description: Business approval policy with routing, refund thresholds, and optional two-reviewer action kinds.
+                days: { type: integer, minimum: 1, maximum: 90, default: 30 }
+                limit: { type: integer, minimum: 1, maximum: 50, default: 25 }
+      responses:
+        "200":
+          description: Read-only routing comparison for the tenant's newest proposals in the selected window. Returns summary counts, affected agents, and redacted proposal metadata.
+          headers:
+            Cache-Control:
+              schema: { type: string, const: "private, no-store" }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [days, limit, summary, affectedAgents, rows]
+                properties:
+                  days: { type: integer }
+                  limit: { type: integer }
+                  summary: { type: object, additionalProperties: { type: integer, minimum: 0 } }
+                  affectedAgents: { type: array, maxItems: 50, items: { type: string } }
+                  rows: { type: array, maxItems: 50, items: { type: object } }
+        "422": { description: The draft policy, history window, or sample size is invalid. }
+  /api/business/private-connector:
+    post:
+      operationId: inspectPrivateBusinessConnector
+      description: Verify the configured connector as an admin, or inspect and record an exact receipt as a reviewer on the assigned team. The connector only receives read-only requests.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operation]
+              properties:
+                operation: { type: string, enum: [check, receipt, confirm] }
+                id: { type: string, format: uuid, description: Required for receipt and confirm. }
+                digest: { type: string, pattern: '^[a-f0-9]{64}$', description: Decision digest required for receipt and confirm. }
+      responses:
+        "200": { description: Protocol version, receipt reference or null, or reconciled decision. }
+        "403": { description: An admin or matching reviewer role is required. }
+        "404": { description: Decision was not found in the operator's tenant. }
+        "409": { description: Decision cannot be reconciled or delivery remains unverified. }
+        "422": { description: The request is invalid. }
+        "502": { description: The connector did not return a valid verification. }
+        "503": { description: A private connector is unavailable for the tenant. }
+  /api/business/report:
+    get:
+      operationId: readBusinessSupervisorReport
+      security:
+        - bearerAuth: []
+      description: Returns tenant-scoped supervisor metrics. Turnaround, denials, and access blocks cover the past seven days. Selecting a metric adds up to 15 redacted evidence records.
+      parameters:
+        - in: query
+          name: team
+          schema: { type: string, maxLength: 128 }
+          description: Restrict decisions to an exact reviewer team. Access blocks have no reviewer team.
+        - in: query
+          name: agent
+          schema: { type: string, maxLength: 128 }
+        - in: query
+          name: metric
+          schema: { type: string, enum: [backlog, turnaround, denials, receipts, blocked] }
+      responses:
+        "200":
+          description: Metrics and selected evidence without action parameters or free-text notes.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [backlog, oldest_pending_seconds, turnaround, mean_review_seconds, denials, receipts, blocked, decisions, blocks]
+                properties:
+                  backlog: { type: integer }
+                  oldest_pending_seconds: { type: [number, "null"] }
+                  turnaround: { type: integer }
+                  mean_review_seconds: { type: [number, "null"] }
+                  denials: { type: integer }
+                  receipts: { type: integer }
+                  blocked: { type: [integer, "null"] }
+                  decisions:
+                    type: array
+                    maxItems: 15
+                    items:
+                      type: object
+                      required: [id, case_id, agent_id, reviewer_team, status, created_at, reviewed_at]
+                      properties:
+                        id: { type: string, format: uuid }
+                        case_id: { type: string }
+                        agent_id: { type: string }
+                        reviewer_team: { type: string }
+                        status: { type: string }
+                        created_at: { type: string, format: date-time }
+                        reviewed_at: { type: [string, "null"], format: date-time }
+                  blocks:
+                    type: array
+                    maxItems: 15
+                    items:
+                      type: object
+                      required: [id, actor, created_at]
+                      properties:
+                        id: { type: string, format: uuid }
+                        actor: { type: string }
+                        created_at: { type: string, format: date-time }
+        "401": { description: An operator credential is required. }
+        "422": { description: A filter is invalid or the request combines an access-block drill-down with a reviewer team. }
+  /api/business/decisions:
+    post:
+      operationId: reviewBusinessDecision
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, digest, decision]
+              additionalProperties: false
+              properties:
+                id: { type: string, format: uuid }
+                digest: { type: string, pattern: '^[a-f0-9]{64}$' }
+                decision: { type: string, enum: [approve, deny, request_changes, confirm, not_applied] }
+                note: { type: string, maxLength: 1000 }
+                approvalStage:
+                  type: string
+                  enum: [first, final]
+                  description: Required for an approve request on a two-reviewer proposal. Omit for all other reviews.
+      responses:
+        "200": { description: The recorded decision. A first approval on a two-reviewer proposal returns pending status. }
+        "403": { description: The operator lacks permission to review the proposal. }
+        "404": { description: The proposal was not found in the operator's tenant. }
+        "409": { description: The proposal, review stage, or reviewer does not match the current approval requirements. }
+        "422": { description: The review request is invalid. }
+        "429": { description: The agent's daily write budget is exhausted. The proposal remains pending and no provider call was made. }
+  /api/business/decisions/escalation:
+    post:
+      operationId: escalateBusinessDeadline
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, digest, note]
+              additionalProperties: false
+              properties:
+                id: { type: string, format: uuid }
+                digest: { type: string, pattern: '^[a-f0-9]{64}$' }
+                note: { type: string, minLength: 1, maxLength: 1000 }
+      responses:
+        "200": { description: The pending decision with recorded escalation metadata. }
+        "403": { description: The operator is ineligible or the workload session was revoked. }
+        "404": { description: The decision was not found in the operator's tenant. }
+        "409": { description: The proposal changed, was already escalated, or is no longer eligible. }
+        "422": { description: The request body is invalid. }
+  /api/business/cases:
+    get:
+      operationId: listBusinessCases
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: transferCaseId
+          in: query
+          description: Return the current owner and eligible recipients for a case you own or administer.
+          schema: { type: string, maxLength: 128 }
+      responses:
+        "200": { description: The tenant's case page or the requested case's transfer options. }
+        "403": { description: The operator cannot transfer this case. }
+        "404": { description: The case was not found in the operator's tenant. }
+    post:
+      operationId: assignBusinessCase
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [operation, caseId]
+              additionalProperties: false
+              properties:
+                operation: { type: string, enum: [claim, release, transfer] }
+                caseId: { type: string, maxLength: 128 }
+                recipient: { type: string, minLength: 1, maxLength: 128 }
+                expectedAssignee: { type: string, minLength: 1, maxLength: 128 }
+              if:
+                properties:
+                  operation: { const: transfer }
+              then:
+                required: [recipient, expectedAssignee]
+              else:
+                not:
+                  anyOf:
+                    - required: [recipient]
+                    - required: [expectedAssignee]
+      responses:
+        "200": { description: The case ID and its resulting owner. }
+        "403": { description: The operator or recipient is ineligible for this assignment. }
+        "404": { description: The case was not found in the operator's tenant. }
+        "409": { description: The current owner differs from the expected owner, or the case cannot be assigned as requested. }
+        "422": { description: The assignment request is invalid. }
+  /api/business/cases/evidence:
+    get:
+      operationId: downloadBusinessCaseEvidence
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: caseId
+          in: query
+          required: true
+          schema: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }
+      responses:
+        "200":
+          description: JSON attachment with case metadata, up to 250 decisions and 250 activity entries, and truncation flags. The snapshot excludes draft content and free-text notes.
+          headers:
+            Content-Disposition:
+              schema: { type: string }
+            Cache-Control:
+              schema: { type: string, const: "private, no-store" }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [schema, exported_at, exported_by, case, decisions, activity, truncated, integrity]
+                properties:
+                  schema: { const: "project-black-monolith/business-case-evidence@1" }
+                  exported_at: { type: string, format: date-time }
+                  exported_by: { type: string }
+                  integrity: { $ref: "#/components/schemas/EvidenceIntegrity" }
+                  case:
+                    type: object
+                    required: [tenant_id, case_id, template_id, assignee]
+                    properties:
+                      tenant_id: { type: string }
+                      case_id: { type: string }
+                      template_id: { type: string }
+                      assignee: { type: [string, "null"] }
+                  decisions: { type: array, maxItems: 250, items: { type: object } }
+                  activity:
+                    type: array
+                    maxItems: 250
+                    items:
+                      type: object
+                      properties:
+                        handoff_from: { type: [string, "null"] }
+                        handoff_to: { type: [string, "null"] }
+                  truncated:
+                    type: object
+                    required: [decisions, activity]
+                    properties:
+                      decisions: { type: boolean }
+                      activity: { type: boolean }
+        "404": { description: The tenant has no case with this ID. }
+        "422": { description: A case ID is missing or invalid. }
+  /api/onboarding/session:
+    get:
+      operationId: verifyOnboardingSession
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: agent_id
+          in: query
+          required: true
+          schema: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }
+        - name: session_id
+          in: query
+          required: true
+          schema: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }
+      responses:
+        "200":
+          description: Counts for the exact agent and session in the signed-in operator's tenant.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [agent_id, session_id, modules]
+                properties:
+                  agent_id: { type: string }
+                  session_id: { type: string }
+                  modules:
+                    type: array
+                    items:
+                      type: object
+                      required: [module, events, protected_events]
+                      properties:
+                        module: { type: string, enum: [mcp-shield, vector-anchor, trace-audit] }
+                        events: { type: integer, minimum: 0 }
+                        protected_events: { type: integer, minimum: 0 }
+        "422": { description: An agent or session ID is missing or invalid. }
+  /api/review:
+    get:
+      operationId: listUnifiedReviewQueue
+      security: [{ bearerAuth: [] }]
+      description: Tenant-scoped GitHub and business review metadata. Draft actions are available in their dedicated views.
+      parameters:
+        - in: query
+          name: provider
+          schema: { type: string, enum: [all, business, github] }
+        - in: query
+          name: status
+          schema: { type: string, enum: [all, pending, uncertain, succeeded, denied, failed, expired, revoked, changes_requested, stale, dispatching, reconciled], default: pending }
+        - in: query
+          name: agent
+          schema: { type: string, maxLength: 128 }
+        - in: query
+          name: team
+          description: An exact reviewer team limits results to business decisions.
+          schema: { type: string, maxLength: 128 }
+        - in: query
+          name: case
+          description: An exact case ID limits results to business decisions.
+          schema: { type: string, maxLength: 128 }
+        - in: query
+          name: deadline
+          schema: { type: string, enum: [all, soon] }
+        - in: query
+          name: before
+          schema: { type: string }
+          description: Use the returned next cursor to request an older page.
+      responses:
+        "200":
+          description: Up to 25 matching decisions.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [decisions, next]
+                properties:
+                  decisions: { type: array, maxItems: 25, items: { type: object } }
+                  next: { type: [string, "null"] }
+        "401": { description: A signed-in operator is required. }
+        "422": { description: Invalid filter or cursor. }
   /api/github/triage:
     get:
       operationId: listGitHubTriageActions
@@ -300,8 +785,17 @@ paths:
         - name: before
           in: query
           schema: { type: string, format: uuid }
+        - name: id
+          in: query
+          description: Load the exact decision when opening it from the unified review queue.
+          schema: { type: string, format: uuid }
+        - name: queue
+          in: query
+          description: Pending proposals awaiting a review or interrupted actions awaiting receipt verification.
+          schema: { type: string, enum: [all, pending, verification], default: all }
       responses:
         "200": { description: Tenant-scoped approval records with a pagination cursor. }
+        "422": { description: The queue filter or cursor is invalid. }
     post:
       operationId: proposeGitHubTriageAction
       security:
@@ -328,6 +822,64 @@ paths:
         "202": { description: The immutable proposal is recorded for review. }
         "409": { description: The request ID is already bound to a different proposal. }
   /api/github/triage/{id}:
+    get:
+      operationId: downloadGitHubApprovalEvidence
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Tenant-scoped decision metadata. The export excludes action content and reviewer notes.
+          headers:
+            Content-Disposition:
+              schema: { type: string }
+              description: JSON attachment with the approval UUID in the filename.
+            Cache-Control:
+              schema: { type: string, const: "private, no-store" }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [schema, exported_at, exported_by, action, integrity]
+                additionalProperties: false
+                properties:
+                  schema: { const: "project-black-monolith/github-approval-evidence@1" }
+                  exported_at: { type: string, format: date-time }
+                  exported_by: { type: string }
+                  integrity: { $ref: "#/components/schemas/EvidenceIntegrity" }
+                  action:
+                    type: object
+                    additionalProperties: false
+                    required: [id, tenant_id, agent_id, session_id, repository, issue, kind, digest, status, recorded_status, created_at, expires_at]
+                    properties:
+                      id: { type: string, format: uuid }
+                      tenant_id: { type: string }
+                      agent_id: { type: string }
+                      session_id: { type: string }
+                      repository: { type: string }
+                      issue: { type: integer, minimum: 1 }
+                      kind: { type: string, enum: [reply, add_label, remove_label] }
+                      digest: { type: string, pattern: '^[a-f0-9]{64}$' }
+                      status: { type: string }
+                      recorded_status: { type: string }
+                      created_at: { type: string, format: date-time }
+                      expires_at: { type: string, format: date-time }
+                      reviewer: { type: [string, "null"] }
+                      reviewed_at: { type: [string, "null"], format: date-time }
+                      finished_at: { type: [string, "null"], format: date-time }
+                      github_status: { type: [integer, "null"] }
+                      github_comment_id: { type: [string, "null"] }
+                      blocked_by_workflow_policy: { type: boolean }
+                      reconciliation_outcome: { enum: [applied, not_applied, null] }
+                      reconciled_by: { type: [string, "null"] }
+                      reconciled_at: { type: [string, "null"], format: date-time }
+                      session_revoked_at: { type: [string, "null"], format: date-time }
+        "404": { description: The tenant has no approval with this ID. }
+        "422": { description: An approval UUID is required. }
     post:
       operationId: reviewGitHubTriageAction
       security:
@@ -342,15 +894,24 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              required: [digest, decision]
-              additionalProperties: false
-              properties:
-                digest: { type: string, pattern: '^[a-f0-9]{64}$' }
-                decision: { type: string, enum: [approve, deny, revoke_session] }
+              oneOf:
+                - type: object
+                  required: [digest, decision]
+                  additionalProperties: false
+                  properties:
+                    digest: { type: string, pattern: '^[a-f0-9]{64}$' }
+                    decision: { type: string, enum: [approve, deny, revoke_session] }
+                - type: object
+                  required: [digest, decision, outcome, note]
+                  additionalProperties: false
+                  properties:
+                    digest: { type: string, pattern: '^[a-f0-9]{64}$' }
+                    decision: { const: reconcile }
+                    outcome: { type: string, enum: [applied, not_applied] }
+                    note: { type: string, minLength: 1, maxLength: 2048 }
       responses:
-        "200": { description: The recorded action outcome or the session revocation. }
-        "409": { description: The proposal does not match or the approval is already consumed. }
+        "200": { description: The action outcome, session revocation, or reviewer verification. }
+        "409": { description: The proposal conflicts with a prior decision or unresolved matching write. }
   /api/ingest:
     post:
       operationId: ingestSecurityEvents
@@ -393,6 +954,11 @@ paths:
             application/json:
               schema:
                 type: object
+                properties:
+                  can_control_agents:
+                    type: boolean
+                  can_replay_dead_letters:
+                    type: boolean
     post:
       operationId: replayDeadLettersAcrossModules
       security:
@@ -404,6 +970,79 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/OperationsReplayResponse"
+  /api/operations/agent-incidents:
+    get:
+      operationId: inspectAgentIncident
+      description: Supply an agent ID to inspect one incident, or view=assigned to list the authenticated admin's active assignments. Download applies to agent inspection.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: agent
+          in: query
+          schema: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }
+        - name: view
+          in: query
+          schema: { type: string, enum: [assigned] }
+        - name: download
+          in: query
+          schema: { type: string, enum: ['1'] }
+      responses:
+        "200": { description: Tenant-scoped agent incident evidence or up to 25 active assignments. }
+        "403": { description: An authenticated admin is required. }
+    post:
+      operationId: controlAgentIncident
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  required: [agent, operation, reason]
+                  additionalProperties: false
+                  properties:
+                    agent: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }
+                    operation: { const: pause }
+                    reason: { type: string, minLength: 1, maxLength: 512 }
+                - type: object
+                  required: [agent, operation]
+                  additionalProperties: false
+                  properties:
+                    agent: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }
+                    operation: { const: resume }
+                - type: object
+                  required: [agent, operation, pauseId, note]
+                  additionalProperties: false
+                  properties:
+                    agent: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }
+                    operation: { const: resume }
+                    pauseId: { type: string, format: uuid }
+                    note: { type: string, minLength: 1, maxLength: 512 }
+                - type: object
+                  required: [agent, operation, pauseId, revision, owner, reason]
+                  additionalProperties: false
+                  properties:
+                    agent: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }
+                    operation: { const: handoff }
+                    pauseId: { type: string, format: uuid }
+                    revision: { type: integer, minimum: 0, maximum: 2147483646 }
+                    owner: { type: string, minLength: 1, maxLength: 128 }
+                    reason: { type: string, minLength: 1, maxLength: 512 }
+                - type: object
+                  required: [agent, operation, session, reason]
+                  additionalProperties: false
+                  properties:
+                    agent: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }
+                    operation: { const: retire_session }
+                    session: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }
+                    reason: { type: string, minLength: 1, maxLength: 512 }
+      responses:
+        "200": { description: Pause, resume, owner handoff, or permanent session retirement recorded for the agent. }
+        "403": { description: An authenticated admin is required. }
+        "404": { description: The workload session was not found for the tenant and agent. }
+        "409": { description: The pause or its owner changed, or the active pause requires recovery signoff. }
   /api/sessions/revoked:
     get:
       operationId: readSessionRevocation
@@ -514,6 +1153,7 @@ paths:
                 required: ["session"]
                 properties:
                   session: { "type": "object" }
+        "409": { description: A permanently retired workload session cannot be restored. }
   /api/benchmarks:
     post:
       operationId: uploadBenchmarkRun
@@ -538,6 +1178,14 @@ components:
       type: http
       scheme: bearer
   schemas:
+    EvidenceIntegrity:
+      type: object
+      required: [algorithm, canonical_sha256, signature]
+      additionalProperties: false
+      properties:
+        algorithm: { type: string, enum: [SHA-256, HMAC-SHA256] }
+        canonical_sha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+        signature: { type: [string, "null"], pattern: '^[a-f0-9]{64}$' }
     CorrelationIdentity:
       type: string
       minLength: 1
