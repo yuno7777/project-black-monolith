@@ -96,6 +96,7 @@ jobs:
         run: |
           cargo install cargo-audit --locked --version 0.22.1
           cargo audit
+          cargo audit --no-fetch --file ../crates/pbm-secret-boundary/Cargo.lock
       - name: Verify the durable outbox (spool / redeliver / dead-letter)
         if: runner.os == 'Linux'
         run: bash fixtures/verify_outbox.sh
