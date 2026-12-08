@@ -56,7 +56,8 @@ def _grants(raw: str) -> dict[str, tuple[str, str, int | None]]:
             raise ValueError("invalid workload agent or session identifier")
         expires_at = entry.get("expires_at")
         if "expires_at" in entry:
-            if (type(expires_at) not in (int, float) or not 1 <= expires_at <= 253402300799
+            if (isinstance(expires_at, bool) or not isinstance(expires_at, (int, float))
+                    or not 1 <= expires_at <= 253402300799
                     or expires_at != int(expires_at)):
                 raise ValueError("invalid workload credential expiry")
             expires_at = int(expires_at)
