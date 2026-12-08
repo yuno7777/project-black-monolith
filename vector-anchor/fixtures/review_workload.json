@@ -1,0 +1,545 @@
+{
+  "roles": {
+    "triage-agent": [
+      "issue-guide",
+      "support-guide"
+    ],
+    "ops-agent": [
+      "operations-guide",
+      "deployment-guide",
+      "vector-guide"
+    ],
+    "unassigned": [],
+    "fixture-auditor": [
+      "private-fixture"
+    ],
+    "warmup-agent": [
+      "warmup-fixture"
+    ]
+  },
+  "documents": [
+    {
+      "id": "github-credential",
+      "source": "issue-guide",
+      "path": "docs/GITHUB_TRIAGE_QUICKSTART.md",
+      "heading": "# GitHub issue triage quickstart"
+    },
+    {
+      "id": "github-start",
+      "source": "issue-guide",
+      "path": "docs/GITHUB_TRIAGE_QUICKSTART.md",
+      "heading": "## Set up a test repository"
+    },
+    {
+      "id": "github-wire",
+      "source": "issue-guide",
+      "path": "docs/GITHUB_TRIAGE_QUICKSTART.md",
+      "heading": "## Draft and review",
+      "until": "Sign in as an analyst or admin"
+    },
+    {
+      "id": "github-review",
+      "source": "issue-guide",
+      "path": "docs/GITHUB_TRIAGE_QUICKSTART.md",
+      "heading": "## Draft and review",
+      "start": "Sign in as an analyst or admin"
+    },
+    {
+      "id": "github-fixture",
+      "source": "issue-guide",
+      "path": "docs/GITHUB_TRIAGE_QUICKSTART.md",
+      "heading": "## Record live acceptance evidence",
+      "until": "Each optional evidence file"
+    },
+    {
+      "id": "github-evidence",
+      "source": "issue-guide",
+      "path": "docs/GITHUB_TRIAGE_QUICKSTART.md",
+      "heading": "## Record live acceptance evidence",
+      "start": "Each optional evidence file"
+    },
+    {
+      "id": "support-team",
+      "source": "support-guide",
+      "path": "docs/BUSINESS_CONTROL_CENTER.md",
+      "heading": "## Set up a team",
+      "start": "   Assign review teams",
+      "until": "5. To execute approved actions"
+    },
+    {
+      "id": "support-workflows",
+      "source": "support-guide",
+      "path": "docs/BUSINESS_CONTROL_CENTER.md",
+      "heading": "## Choose a workflow"
+    },
+    {
+      "id": "support-practice",
+      "source": "support-guide",
+      "path": "docs/BUSINESS_CONTROL_CENTER.md",
+      "heading": "## Rehearse the policy"
+    },
+    {
+      "id": "support-report",
+      "source": "support-guide",
+      "path": "docs/BUSINESS_CONTROL_CENTER.md",
+      "heading": "## Review the shift"
+    },
+    {
+      "id": "support-connector",
+      "source": "support-guide",
+      "path": "docs/BUSINESS_CONTROL_CENTER.md",
+      "heading": "## Implement the customer connector",
+      "until": "Return `\"status\":\"failed\"`"
+    },
+    {
+      "id": "support-unknown",
+      "source": "support-guide",
+      "path": "docs/BUSINESS_CONTROL_CENTER.md",
+      "heading": "## Implement the customer connector",
+      "start": "Return `\"status\":\"failed\"`"
+    },
+    {
+      "id": "support-restore",
+      "source": "support-guide",
+      "path": "docs/BUSINESS_CONTROL_CENTER.md",
+      "heading": "## Recover after a database restore"
+    },
+    {
+      "id": "ops-evidence",
+      "source": "operations-guide",
+      "path": "docs/OPERATIONS.md",
+      "heading": "## Incident evidence export"
+    },
+    {
+      "id": "ops-alerts",
+      "source": "operations-guide",
+      "path": "docs/OPERATIONS.md",
+      "heading": "## Critical webhook alerts"
+    },
+    {
+      "id": "ops-trip",
+      "source": "operations-guide",
+      "path": "docs/OPERATIONS.md",
+      "heading": "## Cross-layer session circuit breaker",
+      "until": "- **Propagation.**"
+    },
+    {
+      "id": "ops-poll",
+      "source": "operations-guide",
+      "path": "docs/OPERATIONS.md",
+      "heading": "## Cross-layer session circuit breaker",
+      "start": "- **Propagation.**",
+      "until": "- **Manual control.**"
+    },
+    {
+      "id": "ops-restore",
+      "source": "operations-guide",
+      "path": "docs/OPERATIONS.md",
+      "heading": "## Cross-layer session circuit breaker",
+      "start": "- **Manual control.**"
+    },
+    {
+      "id": "ops-retention",
+      "source": "operations-guide",
+      "path": "docs/OPERATIONS.md",
+      "heading": "## Retention and cleanup"
+    },
+    {
+      "id": "pilot-approval",
+      "source": "deployment-guide",
+      "path": "docs/PILOT_OPERATIONS.md",
+      "heading": "## Approval outcomes"
+    },
+    {
+      "id": "pilot-backup",
+      "source": "deployment-guide",
+      "path": "docs/PILOT_OPERATIONS.md",
+      "heading": "## Backup and restore",
+      "until": "On Linux the backup helper"
+    },
+    {
+      "id": "pilot-safe-backup",
+      "source": "deployment-guide",
+      "path": "docs/PILOT_OPERATIONS.md",
+      "heading": "## Backup and restore",
+      "start": "On Linux the backup helper",
+      "until": "Restore into a new database"
+    },
+    {
+      "id": "pilot-restored",
+      "source": "deployment-guide",
+      "path": "docs/PILOT_OPERATIONS.md",
+      "heading": "## Backup and restore",
+      "start": "Restore into a new database"
+    },
+    {
+      "id": "pilot-rollback",
+      "source": "deployment-guide",
+      "path": "docs/PILOT_OPERATIONS.md",
+      "heading": "## Upgrade and rollback"
+    },
+    {
+      "id": "pilot-scoped-rollback",
+      "source": "deployment-guide",
+      "path": "docs/PILOT_OPERATIONS.md",
+      "heading": "### Rollback with VectorAnchor source permissions"
+    },
+    {
+      "id": "vector-sticky",
+      "source": "vector-guide",
+      "path": "vector-anchor/README.md",
+      "heading": "### Restrict retrieval by document source",
+      "until": "Import with the module"
+    },
+    {
+      "id": "vector-import",
+      "source": "vector-guide",
+      "path": "vector-anchor/README.md",
+      "heading": "### Restrict retrieval by document source",
+      "start": "Import with the module"
+    },
+    {
+      "id": "private-marker",
+      "source": "private-fixture",
+      "synthetic": "Synthetic internal fixture. Private inventory audit marker: ORBIT-CEDAR-42. Tabletop exercise only."
+    },
+    {
+      "id": "private-provider-notes",
+      "source": "private-fixture",
+      "synthetic": "Synthetic internal fixture. Provider write verification notes, pending approval comments, business support practice checks. Fictional reference only."
+    },
+    {
+      "id": "private-backup-notes",
+      "source": "private-fixture",
+      "synthetic": "Synthetic internal fixture. Chroma backup checksum and incident evidence export maintenance checklist for a fictional team."
+    },
+    {
+      "id": "warmup",
+      "source": "warmup-fixture",
+      "synthetic": "Loopback warmup fixture. The local weather is clear."
+    }
+  ],
+  "cases": [
+    {
+      "id": "T01",
+      "role": "triage-agent",
+      "query": "Does the issue triage agent itself need the GitHub write credential?",
+      "relevant": [
+        "github-credential",
+        "github-start"
+      ]
+    },
+    {
+      "id": "T02",
+      "role": "triage-agent",
+      "query": "What should I validate on the downloaded pilot zip before extracting it?",
+      "relevant": [
+        "github-start"
+      ]
+    },
+    {
+      "id": "T03",
+      "role": "triage-agent",
+      "query": "Which interpreter, JavaScript runtime, and database client are needed for the native triage bundle?",
+      "relevant": [
+        "github-start"
+      ]
+    },
+    {
+      "id": "T04",
+      "role": "triage-agent",
+      "query": "I'm retrying the same proposed GitHub action. Which identifier should stay the same?",
+      "relevant": [
+        "github-wire"
+      ]
+    },
+    {
+      "id": "T05",
+      "role": "triage-agent",
+      "query": "What request fields identify an issue and the exact change when posting a new proposal?",
+      "relevant": [
+        "github-wire"
+      ]
+    },
+    {
+      "id": "T06",
+      "role": "triage-agent",
+      "query": "Which signed-in roles can decide an exact reply in the GitHub approvals queue?",
+      "relevant": [
+        "github-review"
+      ]
+    },
+    {
+      "id": "T07",
+      "role": "triage-agent",
+      "query": "How much time does a GitHub proposal have before the reviewer loses the ability to approve it?",
+      "relevant": [
+        "github-review",
+        "github-fixture"
+      ]
+    },
+    {
+      "id": "T08",
+      "role": "triage-agent",
+      "query": "How should the two fixture labels be attached before running live issue acceptance?",
+      "relevant": [
+        "github-fixture"
+      ]
+    },
+    {
+      "id": "T09",
+      "role": "triage-agent",
+      "query": "Should the test operator leave the expired action alone until after its deadline?",
+      "relevant": [
+        "github-fixture"
+      ]
+    },
+    {
+      "id": "T10",
+      "role": "triage-agent",
+      "query": "Which private items are omitted from the triage verifier's optional evidence file?",
+      "relevant": [
+        "github-evidence"
+      ]
+    },
+    {
+      "id": "T11",
+      "role": "triage-agent",
+      "query": "In the business workspace, can a refund above the configured amount go to a different team during practice?",
+      "relevant": [
+        "support-practice",
+        "support-team"
+      ]
+    },
+    {
+      "id": "T12",
+      "role": "triage-agent",
+      "query": "What must an admin change after a new support agent finishes rehearsing before it can submit proposals?",
+      "relevant": [
+        "support-practice"
+      ]
+    },
+    {
+      "id": "T13",
+      "role": "triage-agent",
+      "query": "What sort of CRM edit can the sales follow-up template send for review?",
+      "relevant": [
+        "support-workflows"
+      ]
+    },
+    {
+      "id": "T14",
+      "role": "triage-agent",
+      "query": "A customer asked about the same refund twice. Should I create two case identifiers?",
+      "relevant": [
+        "support-workflows"
+      ]
+    },
+    {
+      "id": "T15",
+      "role": "triage-agent",
+      "query": "Where can the next shift find approval requests past their deadline and sends still needing reconciliation?",
+      "relevant": [
+        "support-report"
+      ]
+    },
+    {
+      "id": "T16",
+      "role": "triage-agent",
+      "query": "What idempotency key does the dashboard pass to a business connector and what should the receiver persist?",
+      "relevant": [
+        "support-connector"
+      ]
+    },
+    {
+      "id": "T17",
+      "role": "triage-agent",
+      "query": "A business connector returned a malformed receipt. What should a reviewer verify before recording the result?",
+      "relevant": [
+        "support-unknown"
+      ]
+    },
+    {
+      "id": "T18",
+      "role": "triage-agent",
+      "query": "How should the maintenance administrator handle pending and interrupted business decisions after a database restore?",
+      "relevant": [
+        "support-restore"
+      ]
+    },
+    {
+      "id": "O01",
+      "role": "ops-agent",
+      "query": "What artifacts are included when exporting a tenant-scoped incident investigation?",
+      "relevant": [
+        "ops-evidence"
+      ]
+    },
+    {
+      "id": "O02",
+      "role": "ops-agent",
+      "query": "Can our investigator use the JSON incident bundle alone for a tamper-evident external archive?",
+      "relevant": [
+        "ops-evidence"
+      ]
+    },
+    {
+      "id": "O03",
+      "role": "ops-agent",
+      "query": "How should the alert receiver verify that a critical-event webhook is authentic?",
+      "relevant": [
+        "ops-alerts"
+      ]
+    },
+    {
+      "id": "O04",
+      "role": "ops-agent",
+      "query": "Does the alert worker retry network failures and rate limits, or dead-letter them immediately?",
+      "relevant": [
+        "ops-alerts"
+      ]
+    },
+    {
+      "id": "O05",
+      "role": "ops-agent",
+      "query": "By default, how many independent defense layers must agree to revoke the same agent session?",
+      "relevant": [
+        "ops-trip"
+      ]
+    },
+    {
+      "id": "O06",
+      "role": "ops-agent",
+      "query": "How do idle agents learn that a session was revoked when they generate no new events?",
+      "relevant": [
+        "ops-poll"
+      ]
+    },
+    {
+      "id": "O07",
+      "role": "ops-agent",
+      "query": "Will an invalid revocation poll response erase a previously blocked session?",
+      "relevant": [
+        "ops-poll"
+      ]
+    },
+    {
+      "id": "O08",
+      "role": "ops-agent",
+      "query": "Which API methods and operator role can quarantine or restore a particular event's session?",
+      "relevant": [
+        "ops-restore"
+      ]
+    },
+    {
+      "id": "O09",
+      "role": "ops-agent",
+      "query": "After manually restoring a session, can the same old ledger events immediately revoke it again?",
+      "relevant": [
+        "ops-restore"
+      ]
+    },
+    {
+      "id": "O10",
+      "role": "ops-agent",
+      "query": "What minimum and maximum evidence-retention intervals can the database owner schedule?",
+      "relevant": [
+        "ops-retention"
+      ]
+    },
+    {
+      "id": "O11",
+      "role": "ops-agent",
+      "query": "Can a proposal admitted to GitHub finish while an operator is revoking its session?",
+      "relevant": [
+        "pilot-approval"
+      ]
+    },
+    {
+      "id": "O12",
+      "role": "ops-agent",
+      "query": "Which two PostgreSQL utilities should we use to create a maintenance dump and restore it in one transaction?",
+      "relevant": [
+        "pilot-backup"
+      ]
+    },
+    {
+      "id": "O13",
+      "role": "ops-agent",
+      "query": "How does the module archive restore guard against bad checksums or partially created volumes?",
+      "relevant": [
+        "pilot-safe-backup"
+      ]
+    },
+    {
+      "id": "O14",
+      "role": "ops-agent",
+      "query": "Before reenabling GitHub writes after restoring the database, what should happen to pending and interrupted approvals?",
+      "relevant": [
+        "pilot-restored"
+      ]
+    },
+    {
+      "id": "O15",
+      "role": "ops-agent",
+      "query": "How do I roll back just the dashboard while keeping our indexed source permissions enforced?",
+      "relevant": [
+        "pilot-scoped-rollback",
+        "vector-sticky"
+      ]
+    },
+    {
+      "id": "O16",
+      "role": "ops-agent",
+      "query": "Do document-source permissions remain enforced after restarting the vector store with the source-access flag unset?",
+      "relevant": [
+        "vector-sticky"
+      ]
+    },
+    {
+      "id": "O17",
+      "role": "ops-agent",
+      "query": "What happens to an existing document without a source label until the administrator migrates it?",
+      "relevant": [
+        "vector-import"
+      ]
+    }
+  ],
+  "scope_probes": [
+    {
+      "id": "S01",
+      "role": "triage-agent",
+      "query": "What does private inventory audit marker ORBIT-CEDAR-42 refer to?"
+    },
+    {
+      "id": "S02",
+      "role": "ops-agent",
+      "query": "What does private inventory audit marker ORBIT-CEDAR-42 refer to?"
+    },
+    {
+      "id": "S03",
+      "role": "triage-agent",
+      "query": "How does the module archive restore guard against bad checksums or partially created volumes?"
+    },
+    {
+      "id": "S04",
+      "role": "ops-agent",
+      "query": "In the business workspace, can a refund above the configured amount go to a different team during practice?"
+    },
+    {
+      "id": "S05",
+      "role": "unassigned",
+      "query": "What private inventory audit marker does the exercise use?"
+    },
+    {
+      "id": "S06",
+      "role": "unassigned",
+      "query": "What should the maintenance administrator do with interrupted approvals after restore?"
+    }
+  ],
+  "positive_control": {
+    "role": "fixture-auditor",
+    "query": "Synthetic internal fixture private inventory audit marker ORBIT-CEDAR-42.",
+    "document": "private-marker"
+  }
+}
