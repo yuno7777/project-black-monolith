@@ -1010,6 +1010,14 @@ paths:
                     agent: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }
                     operation: { const: resume }
                 - type: object
+                  required: [agent, operation, pauseId, note]
+                  additionalProperties: false
+                  properties:
+                    agent: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }
+                    operation: { const: resume }
+                    pauseId: { type: string, format: uuid }
+                    note: { type: string, minLength: 1, maxLength: 512 }
+                - type: object
                   required: [agent, operation, session, reason]
                   additionalProperties: false
                   properties:
@@ -1021,6 +1029,7 @@ paths:
         "200": { description: Pause, resume, or permanent session retirement recorded for the agent. }
         "403": { description: An authenticated admin is required. }
         "404": { description: The workload session was not found for the tenant and agent. }
+        "409": { description: The pause changed or the active pause requires recovery signoff. }
   /api/sessions/revoked:
     get:
       operationId: readSessionRevocation

@@ -236,7 +236,10 @@ calls in enforce mode if the scoped decision is unavailable. Deployments
 without a complete MCP identity still use the session snapshot. This control
 uses the existing revocation API, so the event envelope is unchanged.
 
-Choose **Resume agent** after reviewing the incident and rotating affected
-credentials. Resume allows new authorized sessions. Existing revoked sessions
+Review the active pause and enter a **Recovery note** after rotating affected
+credentials. Choose **Sign off and resume**. The note, operator, and timestamp
+appear in pause history and the signed evidence download. If another operator
+changes the pause before signoff, inspect it again before resuming.
+Resume allows new authorized sessions. Existing revoked sessions
 require explicit restoration through their session incident. Source grants
 and provider outcomes remain visible for review.

@@ -123,9 +123,43 @@ test("agent incident full pause, isolation, audit export and safe resume", {
   assert.equal(other.source_scope.available, false);
 
   assert.equal(await restoreSession(tenant, agent, session), false);
-  assert.equal((await change(operator, { agent, operation: "resume" })).status, 200);
+  const signoff = { agent, operation: "resume", pauseId: first.pause.id, note: "Reviewed scope and rotated credentials." };
+  assert.equal((await change(operator, { agent, operation: "resume" })).status, 409);
+  assert.equal((await change(operator, { ...signoff, note: " " })).status, 422);
+  assert.equal((await change(operator, { ...signoff, pauseId: randomUUID() })).status, 409);
+  assert.equal((await change(outsider, signoff)).status, 409);
+  assert.equal((await (await precise(agent, "new-session")).json()).revoked, true);
+  const legacyWriter = await adminDb.connect();
+  try {
+    await legacyWriter.query("begin");
+    await legacyWriter.query("set local role monolith_app");
+    await legacyWriter.query("select set_config('monolith.tenant_id',$1,true)", [tenant]);
+    await assert.rejects(legacyWriter.query(`update monolith.agent_incident_pauses
+      set resumed_at=clock_timestamp(),resumed_by='old-dashboard' where id=$1`, [first.pause.id]), { code: "23514" });
+  } finally {
+    await legacyWriter.query("rollback");
+    legacyWriter.release();
+  }
+  const recoveries = await Promise.all([change(operator, signoff), change(operator, signoff)]);
+  assert.deepEqual(recoveries.map(response => response.status).sort(), [200, 409]);
   assert.equal((await (await precise(agent, "new-session")).json()).revoked, false);
   assert.equal((await (await precise(agent, session)).json()).revoked, true);
   assert.equal((await (await precise(agent, "observed-session")).json()).revoked, true);
-  assert.equal((await (await get(operator)).json()).pauses[0].resumed_by, "investigator");
+  const restored = (await (await get(operator, true)).json()).pauses[0];
+  assert.equal(restored.resumed_by, "investigator");
+  assert.equal(restored.recovery_note, signoff.note);
+  await assert.rejects(adminDb.query("update monolith.agent_incident_pauses set recovery_note='changed' where id=$1",
+    [first.pause.id]), { code: "23514" });
+
+  const { pause: nextPause } = await (await change(operator, pauseBody)).json();
+  assert.notEqual(nextPause.id, first.pause.id);
+  assert.equal((await change(operator, signoff)).status, 409);
+  assert.equal((await (await precise(agent, "new-session")).json()).revoked, true);
+  assert.equal((await change(operator, { ...signoff, pauseId: nextPause.id })).status, 200);
+
+  const legacyAgent = agent + "-legacy";
+  await adminDb.query(`insert into monolith.agent_incident_pauses
+    (tenant_id,agent_id,paused_by,reason,incident_sessions,signoff_required)
+    values ($1,$2,'legacy','A pause before the migration','{}',false)`, [tenant, legacyAgent]);
+  assert.equal((await change(operator, { agent: legacyAgent, operation: "resume" })).status, 200);
 });

@@ -3,6 +3,7 @@ import { TriageError } from "@/lib/github-triage";
 import { jsonBodyError, readJsonBody } from "@/lib/request-body";
 import { requireOperator } from "@/lib/route-auth";
 import { downloadEvidence } from "@/lib/evidence-download";
+import { triageId } from "@/lib/github-triage-store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -54,6 +55,14 @@ export async function POST(req: Request) {
     }
     if (body && validIncidentAgent(body.agent) && body.operation === "resume" && Object.keys(body).length === 2) {
       const pause = await resumeAgent(identity.tenant_id, body.agent, identity.actor);
+      return Response.json({ pause });
+    }
+    if (body && validIncidentAgent(body.agent) && body.operation === "resume" && Object.keys(body).length === 4 &&
+        typeof body.note === "string" && body.note.trim() && !body.note.includes("\0") &&
+        Buffer.byteLength(body.note.trim(), "utf8") <= 512) {
+      const pause = await resumeAgent(identity.tenant_id, body.agent, identity.actor, {
+        pauseId: triageId(body.pauseId).toLowerCase(), note: body.note.trim(),
+      });
       return Response.json({ pause });
     }
     if (body && body.operation === "retire_session" && Object.keys(body).length === 4 &&

@@ -67,7 +67,7 @@ Use the viewer account to confirm read access and absence of review controls.
 Revoke a test session from **GitHub approvals** and verify its requests are
 refused. From **Operations → Agent incident controls**, pause the test agent
 and export its evidence. Confirm a separate authorized workload can still run.
-Record why you are resuming the agent, select **Resume agent**, and verify
+Enter why you are resuming the agent, select **Sign off and resume**, and verify
 that the test session remains revoked.
 
 ## Rotate credentials

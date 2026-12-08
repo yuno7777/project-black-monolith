@@ -8,7 +8,10 @@ type Action = { id: string; kind: string; status: string; repository?: string; i
 type Evidence = {
   agent_id: string;
   paused: boolean;
-  pauses: Array<{ id: string; paused_by: string; paused_at: string; reason: string; resumed_at: string | null; resumed_by: string | null }>;
+  pauses: Array<{
+    id: string; paused_by: string; paused_at: string; reason: string;
+    resumed_at: string | null; resumed_by: string | null; recovery_note: string | null;
+  }>;
   revoked_sessions: Array<{ session_id: string; retired_at: string | null; retired_by: string | null; retirement_reason: string | null }>;
   workload_sessions: Array<{ session_id: string; active_credentials: number; expires_at: string | null; state: string }>;
   source_scope: { available: false } | { available: true; sources: string[]; truncated: boolean };
@@ -30,8 +33,10 @@ export default function AgentIncidentControls() {
   const [reason, setReason] = useState("");
   const [retiring, setRetiring] = useState("");
   const [retirementReason, setRetirementReason] = useState("");
+  const [recoveryNote, setRecoveryNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const activePause = evidence?.pauses.find(pause => !pause.resumed_at);
 
   async function inspect() {
     setBusy(true);
@@ -40,6 +45,7 @@ export default function AgentIncidentControls() {
     setReason("");
     setRetiring("");
     setRetirementReason("");
+    setRecoveryNote("");
     try {
       setEvidence(await readAgent(agent.trim()));
     } catch (failure) {
@@ -51,6 +57,7 @@ export default function AgentIncidentControls() {
 
   async function change(operation: "pause" | "resume" | "retire_session") {
     if (!evidence) return;
+    if (operation === "resume" && !activePause) return;
     setBusy(true);
     setError("");
     try {
@@ -60,6 +67,7 @@ export default function AgentIncidentControls() {
         body: JSON.stringify({
           agent: evidence.agent_id, operation, ...(operation === "pause" ? { reason } : {}),
           ...(operation === "retire_session" ? { session: retiring, reason: retirementReason } : {}),
+          ...(operation === "resume" ? { pauseId: activePause?.id, note: recoveryNote } : {}),
         }),
       });
       if (!response.ok) throw new Error((await response.json()).error || "Could not update the agent.");
@@ -67,6 +75,7 @@ export default function AgentIncidentControls() {
       setReason("");
       setRetiring("");
       setRetirementReason("");
+      setRecoveryNote("");
     } catch (failure) {
       setError((failure as Error).message);
     } finally {
@@ -88,10 +97,17 @@ export default function AgentIncidentControls() {
           <span className="ops-state">{evidence.paused ? "Paused" : "Active"}</span>
           <a className="onb-link" href={`${endpoint}?agent=${encodeURIComponent(evidence.agent_id)}&download=1`}>Export incident evidence</a>
         </div>
-        {evidence.paused ? <div>
-          <button className="ghost-btn" disabled={busy} onClick={() => void change("resume")}>Resume agent</button>
+        {activePause ? <section aria-label="Recovery signoff">
+          <h4>Recovery signoff</h4>
+          <p className="card-meta">Paused by {activePause.paused_by} · {new Date(activePause.paused_at).toLocaleString()}</p>
+          <p>{activePause.reason}</p>
           <p className="card-meta">Revoked sessions still require a separate restoration.</p>
-        </div> : <form onSubmit={(event) => { event.preventDefault(); void change("pause"); }}>
+          <form onSubmit={(event) => { event.preventDefault(); void change("resume"); }}>
+            <label>Recovery note<input required maxLength={512} value={recoveryNote}
+              onChange={(event) => setRecoveryNote(event.target.value)} /></label>
+            <button className="ghost-btn" disabled={busy || !recoveryNote.trim()}>Sign off and resume</button>
+          </form>
+        </section> : <form onSubmit={(event) => { event.preventDefault(); void change("pause"); }}>
           <label>Pause reason<input required value={reason} maxLength={256} onChange={event => setReason(event.target.value)} /></label>
           <button className="ghost-btn" disabled={busy || !reason.trim()}>Pause agent and revoke sessions</button>
         </form>}
@@ -118,6 +134,7 @@ export default function AgentIncidentControls() {
             <ul>{evidence.pauses.map(row => <li key={row.id}>
               {new Date(row.paused_at).toLocaleString()} · {row.paused_by} · {row.reason}
               {row.resumed_by && <span> · Resumed by {row.resumed_by}</span>}
+              {row.recovery_note && <p>Recovery signoff · {row.recovery_note}</p>}
             </li>)}</ul>
           </details>
         </div>

@@ -12,6 +12,7 @@ export function validIncidentAgent(id: unknown): id is string {
 type Pause = {
   id: string; paused_at: string; paused_by: string; reason: string;
   incident_sessions: string[]; resumed_at: string | null; resumed_by: string | null;
+  signoff_required: boolean; recovery_note: string | null;
 };
 
 async function observedSessions(db: PoolClient, tenant: string, agent: string) {
@@ -59,13 +60,26 @@ export function pauseAgent(tenant: string, agent: string, actor: string, reason:
   });
 }
 
-export function resumeAgent(tenant: string, agent: string, actor: string) {
+export function resumeAgent(tenant: string, agent: string, actor: string, signoff?: { pauseId: string; note: string }) {
   return withTenantDb(tenant, async (db) => {
     await lockAgent(db, tenant, agent, true);
-    const { rows: [pause] } = await db.query<Pause>(
-      `update monolith.agent_incident_pauses set resumed_at=clock_timestamp(),resumed_by=$3
-       where tenant_id=$1 and agent_id=$2 and resumed_at is null returning *`, [tenant, agent, actor],
+    const { rows: [active] } = await db.query<Pick<Pause, "id" | "signoff_required">>(
+      "select id,signoff_required from monolith.agent_incident_pauses where tenant_id=$1 and agent_id=$2 and resumed_at is null",
+      [tenant, agent],
     );
+    if (signoff && active?.id !== signoff.pauseId) {
+      throw new TriageError(409, "The agent pause changed. Inspect the agent again before resuming.");
+    }
+    if (!active) return null;
+    if (active.signoff_required && !signoff) {
+      throw new TriageError(409, "Review the active pause and provide recovery signoff before resuming.");
+    }
+    const { rows: [pause] } = await db.query<Pause>(
+      `update monolith.agent_incident_pauses set resumed_at=clock_timestamp(),resumed_by=$3,recovery_note=$5
+       where tenant_id=$1 and agent_id=$2 and id=$4 and resumed_at is null returning *`,
+      [tenant, agent, actor, active.id, signoff?.note ?? null],
+    );
+    if (signoff && !pause) throw new TriageError(409, "The agent pause changed. Inspect the agent again before resuming.");
     return pause ?? null;
   });
 }
