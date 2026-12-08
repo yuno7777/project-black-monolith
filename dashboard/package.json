@@ -11,12 +11,12 @@
     "test": "node scripts/check-migrations.mjs && tsx --test test/contracts.test.ts test/onboarding.test.ts test/reset-detection.test.ts test/event-store.test.ts test/event-classification.test.ts test/incident-triage.test.ts test/incident-queue.test.ts test/benchmark-ledger.test.ts test/session-list.test.ts test/github-triage.test.ts test/business-policy.test.ts test/business-connector.test.ts"
   },
   "dependencies": {
-    "jose": "^6.2.18",
-    "next": "16.4.6",
+    "jose": "^6.2.19",
+    "next": "16.5.0",
     "pg": "^8.23.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "recharts": "3.11.2"
+    "recharts": "3.11.3"
   },
   "devDependencies": {
     "@types/node": "26.6.11",
@@ -24,7 +24,7 @@
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "eslint": "10.16.0",
-    "eslint-config-next": "16.4.6",
+    "eslint-config-next": "16.5.0",
     "tsx": "4.23.15",
     "typescript": "5.9.3"
   },
