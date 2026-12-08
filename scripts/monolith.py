@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from generate_secrets import generate
@@ -17,6 +18,7 @@ from monolith_wrap import (
     service_urls,
 )
 from monolith_wrap import main as wrap
+from verify_deployment import verify
 
 DEPLOYMENT_SERVICES = {
     "lean": ("dashboard",),
@@ -165,12 +167,22 @@ def main(argv: list[str] | None = None) -> int:
     deploy_parser.add_argument("profile", choices=DEPLOYMENT_SERVICES)
     deploy_parser.add_argument("--managed-database", action="store_true", help="use a prepared external PostgreSQL database")
     deploy_parser.add_argument("--check", action="store_true", help="validate deployment settings without starting services")
+    verifier = commands.add_parser("verify-deployment", help="check installed release, deployed schema, and readiness")
+    verifier.add_argument("--version", required=True, help="expected release version")
+    verifier.add_argument("--manifest-sha256", help="digest of the manifest from a trusted release")
+    verifier.add_argument("--stdio-mcp", action="store_true", help="verify a local MCP-Shield binary instead of its HTTP service")
+    verifier.add_argument("--receipt", type=Path, help="verify an exported provider receipt for the signed-in tenant")
+    verifier.add_argument("--allow-unsigned-receipt", action="store_true", help="permit a checksum-only receipt")
     commands.add_parser("wrap", help="launch an agent through the gateway")
     args = parser.parse_args(argv)
     if args.command == "init":
         return init()
     if args.command == "deploy":
         return deploy(args.profile, args.managed_database, args.check)
+    if args.command == "verify-deployment":
+        if args.allow_unsigned_receipt and args.receipt is None:
+            verifier.error("--allow-unsigned-receipt requires --receipt")
+        return verify(REPO_ROOT, args.version, args.manifest_sha256, args.stdio_mcp, args.receipt, args.allow_unsigned_receipt)
     return doctor(args.no_mcp)
 
 

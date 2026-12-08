@@ -6,6 +6,15 @@ info:
 servers:
   - url: http://127.0.0.1
 paths:
+  /api/deployment:
+    get:
+      operationId: readDeploymentVerification
+      security: [{ bearerAuth: [] }]
+      description: Read-only runtime release identity, module readiness, and applied migration checksums.
+      responses:
+        "200": { description: Deployment metadata for the signed-in operator. An unversioned deployment has no release identity. }
+        "401": { description: A signed-in operator is required. }
+        "403": { description: Operator authentication is disabled. }
   /retrieve:
     post:
       operationId: retrieveDocuments

@@ -216,6 +216,25 @@ Pull request builds use the development version `0.3.0-rc.1`.
    place to preserve review history. Keep the GitHub credential out of the
    rollback deployment. Restore a backup only if the database requires it.
 
+### Verify an installed deployment
+
+Run the verifier from a source or platform release bundle. Set
+`MONOLITH_DASHBOARD_API_URL` and `MONOLITH_OPERATOR_TOKEN` through the
+deployment environment. The command checks the installed files, then uses
+the signed-in dashboard to compare release identity, the event-envelope
+schema digest, live migration checksums and module readiness.
+
+```sh
+./monolith verify-deployment --version VERSION --manifest-sha256 TRUSTED_DIGEST
+```
+
+Take the manifest digest from a trusted release archive. Use `--stdio-mcp`
+when MCP-Shield runs as a local gateway binary. Add `--receipt FILE` to
+verify an exported GitHub or business confirmation for the signed-in
+tenant. The receipt check requires the evidence signing key unless you
+deliberately pass `--allow-unsigned-receipt`. It does not contact the
+provider or send an action. A failed check returns exit status 1.
+
 ### Rollback with VectorAnchor source permissions
 
 Under **Onboarding → Document source permissions**, enter an optional

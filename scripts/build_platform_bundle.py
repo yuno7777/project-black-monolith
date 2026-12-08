@@ -145,6 +145,7 @@ def main():
     entries = git("ls-tree", "-rz", "--full-tree", commit).split(b"\0")
     args.output.mkdir(parents=True, exist_ok=True)
     destination = args.output / f"black-monolith-{args.version}-{args.platform}.zip"
+    manifest = {"version": args.version, "commit": commit, "files": {}}
     with zipfile.ZipFile(
         destination, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9
     ) as archive:
@@ -156,10 +157,15 @@ def main():
                 raise ValueError(f"Unsupported release entry: {name}")
             if Path(name).name == ".env" or name.startswith(("evaluation/results/", "dist/")):
                 raise ValueError(f"Sensitive/generated tracked file: {name}")
-            add(archive, prefix + name, git("cat-file", "blob", sha), int(mode, 8))
-        bundled_binary = prefix + "mcp-shield/target/debug/mcp-shield" + suffix
-        add(archive, bundled_binary, binary_bytes, 0o100755)
+            content = git("cat-file", "blob", sha)
+            manifest["files"][name] = hashlib.sha256(content).hexdigest()
+            add(archive, prefix + name, content, int(mode, 8))
+        bundled_binary = "mcp-shield/target/debug/mcp-shield" + suffix
+        manifest["files"][bundled_binary] = hashlib.sha256(binary_bytes).hexdigest()
+        manifest["files"]["SBOM.spdx.json"] = hashlib.sha256(sbom).hexdigest()
+        add(archive, prefix + bundled_binary, binary_bytes, 0o100755)
         add(archive, prefix + "SBOM.spdx.json", sbom)
+        add(archive, prefix + "RELEASE-MANIFEST.json", json.dumps(manifest, indent=2, sort_keys=True).encode() + b"\n")
     digest = hashlib.sha256(destination.read_bytes()).hexdigest()
     destination.with_suffix(".zip.sha256").write_text(f"{digest}  {destination.name}\n")
     statement = {
