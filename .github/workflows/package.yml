@@ -58,7 +58,7 @@ jobs:
         env:
           MONOLITH_REQUESTED_RELEASE_VERSION: ${{ inputs.version }}
         run: python scripts/release_version.py
-      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: '1.86'
       - run: cargo build --locked --release --manifest-path mcp-shield/Cargo.toml
