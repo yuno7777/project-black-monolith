@@ -20,6 +20,8 @@ test("agent incident full pause, isolation, audit export and safe resume", {
   const operator = `operator-${id}`;
   const outsider = `outsider-${id}`;
   const viewer = `viewer-${id}`;
+  const peer = `peer-${id}`;
+  const analyst = `analyst-${id}`;
   const ingestToken = `module-ingest-${id}`;
   const adminDb = new Pool({ connectionString: process.env.MONOLITH_TRIAGE_TEST_DATABASE_ADMIN_URL });
   t.after(async () => {
@@ -34,6 +36,8 @@ test("agent incident full pause, isolation, audit export and safe resume", {
     investigator: { token: operator, role: "admin", tenant_id: tenant },
     outsider: { token: outsider, role: "admin", tenant_id: otherTenant },
     viewer: { token: viewer, role: "viewer", tenant_id: tenant },
+    peer: { token: peer, role: "admin", tenant_id: tenant },
+    analyst: { token: analyst, role: "analyst", tenant_id: tenant },
   });
   process.env.EVENT_INGEST_TOKENS_JSON = JSON.stringify({ [tenant]: { "vector-anchor": ingestToken } });
   process.env.VECTOR_ANCHOR_INTERNAL_URL = "http://127.0.0.1:8001";
@@ -56,6 +60,9 @@ test("agent incident full pause, isolation, audit export and safe resume", {
   const get = (token: string, download = false) => GET(new Request(
     `${route}?agent=${agent}${download ? "&download=1" : ""}`, { headers: { authorization: `Bearer ${token}` } },
   ));
+  const assigned = (token: string) => GET(new Request(`${route}?view=assigned`, {
+    headers: { authorization: `Bearer ${token}` },
+  }));
   const change = (token: string, payload: object) => POST(new Request(route, {
     method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
     body: JSON.stringify(payload),
@@ -97,6 +104,27 @@ test("agent incident full pause, isolation, audit export and safe resume", {
   assert.equal((await (await precise("other-agent", session)).json()).revoked, false);
   assert.equal(await isSessionRevoked(otherTenant, agent, session), false);
 
+  const inspected = await (await get(operator)).json();
+  assert.deepEqual(inspected.eligible_owners, ["investigator", "peer"]);
+  assert.equal(inspected.pauses[0].owner, "investigator");
+  assert.equal(inspected.pauses[0].owner_revision, 0);
+  assert.deepEqual((await (await assigned(operator)).json()).incidents.map((row: { agent_id: string }) => row.agent_id), [agent]);
+  assert.equal((await assigned(analyst)).status, 403);
+  const handoff = { agent, operation: "handoff", pauseId: first.pause.id, revision: 0,
+    owner: "peer", reason: "Peer will coordinate recovery." };
+  assert.equal((await change(analyst, handoff)).status, 403);
+  assert.equal((await change(operator, { ...handoff, owner: "outsider" })).status, 422);
+  assert.equal((await change(operator, { ...handoff, owner: "analyst" })).status, 422);
+  assert.equal((await change(operator, { ...handoff, owner: "investigator" })).status, 422);
+  assert.equal((await change(operator, { ...handoff, reason: " " })).status, 422);
+  assert.equal((await change(outsider, { ...handoff, owner: "outsider" })).status, 409);
+  const transfers = await Promise.all([change(operator, handoff), change(operator, handoff)]);
+  assert.deepEqual(transfers.map(response => response.status).sort(), [200, 409]);
+  assert.deepEqual((await (await assigned(operator)).json()).incidents, []);
+  assert.deepEqual((await (await assigned(outsider)).json()).incidents, []);
+  assert.deepEqual((await (await assigned(peer)).json()).incidents.map((row: { agent_id: string }) => row.agent_id), [agent]);
+  assert.equal((await (await precise(agent, "new-session")).json()).revoked, true);
+
   const action = await reviewAction({ tenant, repository: repo, token: "unused" }, github.id, github.digest, "approve", "investigator");
   assert.equal(action.status, "revoked");
   assert.equal(githubRequests, 0);
@@ -111,6 +139,19 @@ test("agent incident full pause, isolation, audit export and safe resume", {
   assert.equal(attachment.headers.get("content-disposition"), 'attachment; filename="agent-incident-ticket-agent.json"');
   const evidence = await attachment.json();
   assert.equal(evidence.paused, true);
+  assert.equal(evidence.pauses[0].owner, "peer");
+  assert.equal(evidence.pauses[0].owner_revision, 1);
+  assert.equal(evidence.handoffs.length, 1);
+  assert.ok(Number.isFinite(Date.parse(evidence.handoffs[0].changed_at)));
+  assert.deepEqual({ ...evidence.handoffs[0], changed_at: undefined }, {
+    pause_id: first.pause.id, from_actor: "investigator", to_actor: "peer", changed_by: "investigator",
+    reason: handoff.reason, revision: 1, changed_at: undefined,
+  });
+  assert.equal(evidence.eligible_owners, undefined);
+  const auditPrivilege = await adminDb.query(`select
+    has_table_privilege('monolith_app', 'monolith.agent_incident_handoffs', 'update') as can_update,
+    has_table_privilege('monolith_app', 'monolith.agent_incident_handoffs', 'delete') as can_delete`);
+  assert.deepEqual(auditPrivilege.rows[0], { can_update: false, can_delete: false });
   assert.equal(evidence.github_actions[0].status, "revoked");
   assert.equal(evidence.business_actions[0].status, "revoked");
   assert.deepEqual(evidence.source_scope.sources, ["support-guides"]);
@@ -118,6 +159,7 @@ test("agent incident full pause, isolation, audit export and safe resume", {
   assert.doesNotMatch(JSON.stringify(evidence), /Sensitive|vector-admin|restricted-source/);
   const other = await (await get(outsider)).json();
   assert.deepEqual(other.pauses, []);
+  assert.deepEqual(other.handoffs, []);
   assert.deepEqual(other.events, []);
   assert.deepEqual(other.github_actions, []);
   assert.equal(other.source_scope.available, false);
@@ -142,6 +184,8 @@ test("agent incident full pause, isolation, audit export and safe resume", {
   }
   const recoveries = await Promise.all([change(operator, signoff), change(operator, signoff)]);
   assert.deepEqual(recoveries.map(response => response.status).sort(), [200, 409]);
+  assert.deepEqual((await (await assigned(peer)).json()).incidents, []);
+  assert.equal((await change(peer, { ...handoff, revision: 1, owner: "investigator" })).status, 409);
   assert.equal((await (await precise(agent, "new-session")).json()).revoked, false);
   assert.equal((await (await precise(agent, session)).json()).revoked, true);
   assert.equal((await (await precise(agent, "observed-session")).json()).revoked, true);
@@ -153,6 +197,10 @@ test("agent incident full pause, isolation, audit export and safe resume", {
 
   const { pause: nextPause } = await (await change(operator, pauseBody)).json();
   assert.notEqual(nextPause.id, first.pause.id);
+  assert.equal((await change(operator, handoff)).status, 409);
+  const newest = await (await get(operator)).json();
+  assert.equal(newest.pauses[0].owner, "investigator");
+  assert.equal(newest.pauses[0].owner_revision, 0);
   assert.equal((await change(operator, signoff)).status, 409);
   assert.equal((await (await precise(agent, "new-session")).json()).revoked, true);
   assert.equal((await change(operator, { ...signoff, pauseId: nextPause.id })).status, 200);

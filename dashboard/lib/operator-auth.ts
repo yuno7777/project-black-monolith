@@ -103,10 +103,10 @@ function configuredOperators(): OperatorMap {
   return accounts;
 }
 
-export function configuredReviewOperators(tenant: string): Set<string> {
+export function configuredReviewOperators(tenant: string, minimum: "analyst" | "admin" = "analyst"): Set<string> {
   if (!process.env.OPERATOR_TOKENS_JSON) return new Set();
   return new Set(Object.entries(configuredOperators())
-    .filter(([, account]) => account.tenant_id === tenant && account.role !== "viewer")
+    .filter(([, account]) => account.tenant_id === tenant && ROLE_RANK[account.role] >= ROLE_RANK[minimum])
     .map(([actor]) => actor));
 }
 

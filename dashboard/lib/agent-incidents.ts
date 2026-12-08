@@ -15,6 +15,50 @@ type Pause = {
   signoff_required: boolean; recovery_note: string | null;
 };
 
+type Ownership = { owner: string; owner_revision: number };
+type Handoff = {
+  pause_id: string; revision: number; from_actor: string; to_actor: string;
+  changed_by: string; changed_at: string; reason: string;
+};
+
+const currentOwner = `coalesce(h.to_actor,p.paused_by) as owner, coalesce(h.revision,0) as owner_revision`;
+const latestHandoff = `left join lateral (
+  select to_actor,revision from monolith.agent_incident_handoffs
+  where tenant_id=p.tenant_id and agent_id=p.agent_id and pause_id=p.id
+  order by revision desc limit 1
+) h on true`;
+
+export function assignedAgentIncidents(tenant: string, actor: string) {
+  return withTenantDb(tenant, async (db) => {
+    const { rows } = await db.query<Pick<Pause, "paused_at"> & { agent_id: string }>(`
+      select p.agent_id,p.paused_at from monolith.agent_incident_pauses p ${latestHandoff}
+      where p.tenant_id=$1 and p.resumed_at is null and coalesce(h.to_actor,p.paused_by)=$2
+      order by p.paused_at desc,p.agent_id limit 26`, [tenant, actor]);
+    return { incidents: rows.slice(0, 25), truncated: rows.length > 25 };
+  });
+}
+
+export function handoffAgentIncident(tenant: string, agent: string, actor: string, change: {
+  pauseId: string; revision: number; owner: string; reason: string;
+}) {
+  return withTenantDb(tenant, async (db) => {
+    await lockAgent(db, tenant, agent, true);
+    const { rows: [active] } = await db.query<Ownership>(`select ${currentOwner}
+      from monolith.agent_incident_pauses p ${latestHandoff}
+      where p.tenant_id=$1 and p.agent_id=$2 and p.id=$3 and p.resumed_at is null`,
+    [tenant, agent, change.pauseId]);
+    if (!active || active.owner_revision !== change.revision) {
+      throw new TriageError(409, "The pause or its owner changed. Inspect the agent again before handing it off.");
+    }
+    if (change.owner === active.owner) throw new TriageError(422, "Choose a different incident owner.");
+    const { rows: [handoff] } = await db.query<Handoff>(`insert into monolith.agent_incident_handoffs
+      (tenant_id,agent_id,pause_id,revision,from_actor,to_actor,changed_by,reason)
+      values ($1,$2,$3,$4,$5,$6,$7,$8) returning pause_id,revision,from_actor,to_actor,changed_by,changed_at,reason`,
+    [tenant, agent, change.pauseId, change.revision + 1, active.owner, change.owner, actor, change.reason]);
+    return handoff;
+  });
+}
+
 async function observedSessions(db: PoolClient, tenant: string, agent: string) {
   const { rows } = await db.query<{ session_id: string }>(
     `select session_id from (
@@ -133,8 +177,24 @@ async function sourceScope(tenant: string, agent: string) {
 async function incidentRows(tenant: string, agent: string) {
   return withTenantDb(tenant, async (db) => {
     const params = [tenant, agent];
-    const pauses = await db.query<Pause>(`select * from monolith.agent_incident_pauses
-      where tenant_id=$1 and agent_id=$2 order by paused_at desc limit 25`, params);
+    const { rows: [incident] } = await db.query<{ pauses: Array<Pause & Ownership>; handoffs: Handoff[] }>(`
+      select
+        (select coalesce(jsonb_agg(to_jsonb(recent_pauses)
+          order by (resumed_at is null) desc,paused_at desc,id),'[]') from (
+            select p.*,${currentOwner} from monolith.agent_incident_pauses p ${latestHandoff}
+            where p.tenant_id=$1 and p.agent_id=$2 order by (p.resumed_at is null) desc,p.paused_at desc,p.id limit 25
+          ) recent_pauses) as pauses,
+        (select coalesce(jsonb_agg(to_jsonb(recent_handoffs) order by changed_at desc,pause_id,revision desc),'[]') from (
+            select pause_id,revision,from_actor,to_actor,changed_by,reason,changed_at
+            from monolith.agent_incident_handoffs where tenant_id=$1 and agent_id=$2
+            order by changed_at desc,pause_id,revision desc limit 25
+          ) recent_handoffs) as handoffs`, params);
+    const pauses = incident.pauses.map((pause) => ({
+      ...pause,
+      paused_at: new Date(pause.paused_at).toISOString(),
+      resumed_at: pause.resumed_at === null ? null : new Date(pause.resumed_at).toISOString(),
+    }));
+    const paused = pauses.some((pause) => pause.resumed_at === null);
     const revoked = await db.query<{
       session_id: string; revoked_at: string; triggered_by: string;
       retired_at: string | null; retired_by: string | null; retirement_reason: string | null;
@@ -154,12 +214,11 @@ async function incidentRows(tenant: string, agent: string) {
     const events = await db.query(`select event_id,session_id,module,event_type,outcome,received_at
       from monolith.security_events where tenant_id=$1 and agent_id=$2 order by received_at desc limit 50`, params);
     return {
-      paused: pauses.rows.some((pause) => pause.resumed_at === null),
-      pauses: pauses.rows, revoked_sessions: revoked.rows,
+      paused, pauses, handoffs: incident.handoffs, revoked_sessions: revoked.rows,
       workload_sessions: workloadSessions.map((session) => {
         const revokedSession = knownRevocations.get(session.session_id);
         return { ...session, state: revokedSession?.retired_at ? "retired" :
-          revokedSession || pauses.rows.some((pause) => pause.resumed_at === null) ? "revoked" :
+          revokedSession || paused ? "revoked" :
             session.active_credentials ? "active" : "expired" };
       }),
       github_actions: github.rows,

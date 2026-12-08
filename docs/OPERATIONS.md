@@ -236,6 +236,15 @@ calls in enforce mode if the scoped decision is unavailable. Deployments
 without a complete MCP identity still use the session snapshot. This control
 uses the existing revocation API, so the event envelope is unchanged.
 
+The admin who pauses an agent starts as its incident owner. In **Agent incident
+controls**, choose **Next owner**, write a **Handoff reason**, and select **Hand
+off incident**. The list contains administrators configured for the same tenant
+and the signed-in admin. The recipient can open the agent from **Incidents
+assigned to you**. Refresh assignments to pick up a handoff from another admin.
+If the pause or its owner changes while the form is open, inspect the agent
+again before submitting. The signed incident evidence includes the current owner
+and the 25 most recent handoffs, with both owners, the operator, and the reason.
+
 Review the active pause and enter a **Recovery note** after rotating affected
 credentials. Choose **Sign off and resume**. The note, operator, and timestamp
 appear in pause history and the signed evidence download. If another operator

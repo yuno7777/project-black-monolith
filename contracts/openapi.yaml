@@ -973,18 +973,21 @@ paths:
   /api/operations/agent-incidents:
     get:
       operationId: inspectAgentIncident
+      description: Supply an agent ID to inspect one incident, or view=assigned to list the authenticated admin's active assignments. Download applies to agent inspection.
       security:
         - bearerAuth: []
       parameters:
         - name: agent
           in: query
-          required: true
           schema: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }
+        - name: view
+          in: query
+          schema: { type: string, enum: [assigned] }
         - name: download
           in: query
           schema: { type: string, enum: ['1'] }
       responses:
-        "200": { description: Tenant-scoped agent incident evidence. }
+        "200": { description: Tenant-scoped agent incident evidence or up to 25 active assignments. }
         "403": { description: An authenticated admin is required. }
     post:
       operationId: controlAgentIncident
@@ -1018,6 +1021,16 @@ paths:
                     pauseId: { type: string, format: uuid }
                     note: { type: string, minLength: 1, maxLength: 512 }
                 - type: object
+                  required: [agent, operation, pauseId, revision, owner, reason]
+                  additionalProperties: false
+                  properties:
+                    agent: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }
+                    operation: { const: handoff }
+                    pauseId: { type: string, format: uuid }
+                    revision: { type: integer, minimum: 0, maximum: 2147483646 }
+                    owner: { type: string, minLength: 1, maxLength: 128 }
+                    reason: { type: string, minLength: 1, maxLength: 512 }
+                - type: object
                   required: [agent, operation, session, reason]
                   additionalProperties: false
                   properties:
@@ -1026,10 +1039,10 @@ paths:
                     session: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' }
                     reason: { type: string, minLength: 1, maxLength: 512 }
       responses:
-        "200": { description: Pause, resume, or permanent session retirement recorded for the agent. }
+        "200": { description: Pause, resume, owner handoff, or permanent session retirement recorded for the agent. }
         "403": { description: An authenticated admin is required. }
         "404": { description: The workload session was not found for the tenant and agent. }
-        "409": { description: The pause changed or the active pause requires recovery signoff. }
+        "409": { description: The pause or its owner changed, or the active pause requires recovery signoff. }
   /api/sessions/revoked:
     get:
       operationId: readSessionRevocation

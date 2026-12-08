@@ -1,9 +1,13 @@
-import { pauseAgent, readAgentIncident, resumeAgent, retireWorkloadSession, validIncidentAgent } from "@/lib/agent-incidents";
+import {
+  assignedAgentIncidents, handoffAgentIncident, pauseAgent, readAgentIncident,
+  resumeAgent, retireWorkloadSession, validIncidentAgent,
+} from "@/lib/agent-incidents";
 import { TriageError } from "@/lib/github-triage";
 import { jsonBodyError, readJsonBody } from "@/lib/request-body";
 import { requireOperator } from "@/lib/route-auth";
 import { downloadEvidence } from "@/lib/evidence-download";
 import { triageId } from "@/lib/github-triage-store";
+import { configuredReviewOperators } from "@/lib/operator-auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -25,9 +29,15 @@ export async function GET(req: Request) {
   const identity = await admin(req);
   if (identity instanceof Response) return identity;
   const query = new URL(req.url).searchParams;
-  const agent = query.get("agent");
-  if (!validIncidentAgent(agent)) return Response.json({ error: "a valid agent ID is required" }, { status: 422 });
+  const headers = { "Cache-Control": "no-store" };
   try {
+    if (query.get("view") === "assigned" && !query.has("agent") && !query.has("download")) {
+      return Response.json(await assignedAgentIncidents(identity.tenant_id, identity.actor), { headers });
+    }
+    const agent = query.get("agent");
+    if (!validIncidentAgent(agent) || query.has("view")) {
+      return Response.json({ error: "a valid agent ID or the assigned view is required" }, { status: 422 });
+    }
     const evidence = await readAgentIncident(identity.tenant_id, agent);
     if (query.get("download") === "1") {
       return downloadEvidence({
@@ -36,7 +46,8 @@ export async function GET(req: Request) {
         ...evidence,
       }, `agent-incident-${agent.replaceAll(":", "_")}.json`);
     }
-    return Response.json(evidence, { headers: { "Cache-Control": "no-store" } });
+    const eligibleOwners = [...configuredReviewOperators(identity.tenant_id, "admin"), identity.actor];
+    return Response.json({ ...evidence, eligible_owners: [...new Set(eligibleOwners)].sort() }, { headers });
   } catch (error) {
     return unavailable(error);
   }
@@ -72,7 +83,20 @@ export async function POST(req: Request) {
       const retired = await retireWorkloadSession(identity.tenant_id, body.agent, body.session, identity.actor, body.reason.trim());
       return Response.json({ retired });
     }
-    return Response.json({ error: "specify a valid agent pause, resume, or session retirement" }, { status: 422 });
+    if (body && body.operation === "handoff" && Object.keys(body).length === 6 && validIncidentAgent(body.agent) &&
+        typeof body.revision === "number" && Number.isInteger(body.revision) && body.revision >= 0 && body.revision < 2147483647 &&
+        typeof body.owner === "string" && body.owner.length <= 128 && !body.owner.includes("\0") &&
+        typeof body.reason === "string" && body.reason.trim() && !body.reason.includes("\0") &&
+        Buffer.byteLength(body.reason.trim(), "utf8") <= 512) {
+      if (body.owner !== identity.actor && !configuredReviewOperators(identity.tenant_id, "admin").has(body.owner)) {
+        return Response.json({ error: "The next owner must be an administrator in this tenant." }, { status: 422 });
+      }
+      const handoff = await handoffAgentIncident(identity.tenant_id, body.agent, identity.actor, {
+        pauseId: triageId(body.pauseId).toLowerCase(), revision: body.revision, owner: body.owner, reason: body.reason.trim(),
+      });
+      return Response.json({ handoff });
+    }
+    return Response.json({ error: "specify a valid pause, resume, handoff, or session retirement" }, { status: 422 });
   } catch (error) {
     return jsonBodyError(error) ?? unavailable(error);
   }
