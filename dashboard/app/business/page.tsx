@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useRef, useState } from "react";
 import type { BusinessWorkspace } from "@/lib/business-store";
 import OperatorBadge from "../components/OperatorBadge";
 import { Rail } from "../components/Sidebar";
@@ -25,13 +26,13 @@ type Workspace = BusinessWorkspace & {
 };
 const sections = ["Decision inbox", "Cases", "Agents", "Policies & practice", "Connector setup", "Activity & reports"] as const;
 
-export default function BusinessPage() {
+function BusinessPage({ initialId }: { initialId: string }) {
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [section, setSection] = useState<(typeof sections)[number]>("Decision inbox");
   const [zendeskTicket, setZendeskTicket] = useState("");
-  const [filter, setFilter] = useState<Filter>("pending");
+  const [filter, setFilter] = useState<Filter>(initialId ? "all" : "pending");
   const [search, setSearch] = useState("");
-  const [focusedId, setFocusedId] = useState("");
+  const [focusedId, setFocusedId] = useState(initialId);
   const [revision, setRevision] = useState(0);
   const [loadingPage, setLoadingPage] = useState(false);
   const [busy, setBusy] = useState(true);
@@ -147,4 +148,13 @@ export default function BusinessPage() {
         </>}
       </div>
     </main></div></div>;
+}
+
+function FocusedBusiness() {
+  const id = useSearchParams().get("id") ?? "";
+  return <BusinessPage key={id} initialId={id} />;
+}
+
+export default function Page() {
+  return <Suspense fallback={null}><FocusedBusiness /></Suspense>;
 }

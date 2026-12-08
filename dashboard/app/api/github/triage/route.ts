@@ -14,9 +14,11 @@ export async function GET(req: Request) {
     if (operator.actor === "auth-disabled") throw new TriageError(503, "GitHub triage is unavailable");
     const query = new URL(req.url).searchParams;
     const before = query.get("before");
+    const id = query.get("id");
     const queue = query.get("queue") ?? "all";
     if (!isGitHubReviewQueue(queue)) throw new TriageError(422, "invalid GitHub review queue");
-    const result = await listActions(operator.tenant_id, before === null ? undefined : triageId(before), queue);
+    const result = await listActions(operator.tenant_id, before === null ? undefined : triageId(before), queue,
+      id === null ? undefined : triageId(id));
     return Response.json({ ...result, can_review: operator.role !== "viewer" });
   } catch (error) {
     return triageResponse(error);

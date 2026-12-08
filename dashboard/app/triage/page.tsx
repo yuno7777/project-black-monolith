@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { isGitHubReviewQueue, type GitHubReviewQueue } from "@/lib/github-review-queue";
 import OperatorBadge from "../components/OperatorBadge";
 import { Rail } from "../components/Sidebar";
@@ -36,15 +38,16 @@ type Decision = { decision: "approve" | "deny" | "revoke_session" } |
 
 const labels = { reply: "Reply", add_label: "Add label", remove_label: "Remove label" };
 
-async function listActions(queue: GitHubReviewQueue, before?: string, signal?: AbortSignal) {
+async function listActions(queue: GitHubReviewQueue, before?: string, signal?: AbortSignal, id?: string) {
   const query = new URLSearchParams({ queue });
   if (before) query.set("before", before);
+  if (id) query.set("id", id);
   const response = await fetch(`/api/github/triage?${query}`, { cache: "no-store", signal });
   if (!response.ok) throw new Error("Could not load GitHub approvals.");
   return response.json() as Promise<{ actions: Action[]; can_review: boolean; next: string | null }>;
 }
 
-export default function TriagePage() {
+function TriagePage({ focusedId }: { focusedId: string }) {
   const [actions, setActions] = useState<Action[]>([]);
   const [canReview, setCanReview] = useState(false);
   const [next, setNext] = useState<string | null>(null);
@@ -56,7 +59,7 @@ export default function TriagePage() {
 
   useEffect(() => {
     const controller = new AbortController();
-    listActions("all", undefined, controller.signal).then((data) => {
+    listActions("all", undefined, controller.signal, focusedId).then((data) => {
       if (controller.signal.aborted) return;
       setActions(data.actions);
       setCanReview(data.can_review);
@@ -67,13 +70,13 @@ export default function TriagePage() {
       if (!controller.signal.aborted) setBusy(false);
     });
     return () => controller.abort();
-  }, []);
+  }, [focusedId]);
 
   async function load(targetQueue: GitHubReviewQueue, targetCursors: string[], changePage = false) {
     setBusy(true);
     setError("");
     try {
-      const data = await listActions(targetQueue, targetCursors.at(-1));
+      const data = await listActions(targetQueue, targetCursors.at(-1), undefined, focusedId);
       setActions(data.actions);
       setCanReview(data.can_review);
       setNext(data.next);
@@ -131,7 +134,7 @@ export default function TriagePage() {
           </div>
           <div className="content-scroll operations-scroll" aria-busy={busy} ref={content}>
             <div className="triage-queue-controls">
-              <label>Review queue
+              {focusedId ? <Link className="onb-link" href="/triage">All GitHub approvals</Link> : <label>Review queue
                 <select value={queue} disabled={busy} onChange={(event) => {
                   const value = event.target.value;
                   if (isGitHubReviewQueue(value)) void load(value, [], true);
@@ -140,7 +143,7 @@ export default function TriagePage() {
                   <option value="pending">Ready to review</option>
                   <option value="verification">Needs verification</option>
                 </select>
-              </label>
+              </label>}
               <span role="status">Page {cursors.length + 1} · {actions.length} {actions.length === 1 ? "action" : "actions"}</span>
             </div>
             {error ? <p className="ops-error" role="alert">{error}</p> : null}
@@ -219,4 +222,13 @@ export default function TriagePage() {
       </div>
     </div>
   );
+}
+
+function FocusedTriage() {
+  const id = useSearchParams().get("id") ?? "";
+  return <TriagePage key={id} focusedId={id} />;
+}
+
+export default function Page() {
+  return <Suspense fallback={null}><FocusedTriage /></Suspense>;
 }

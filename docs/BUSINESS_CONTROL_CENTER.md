@@ -184,6 +184,12 @@ $125.00. The order and destination identify what finance is authorizing.
 
 ## Review the shift
 
+Open **Review queue** to see GitHub approvals and business decisions
+together. Filter by workflow, outcome, agent, or upcoming deadline.
+Filtering by reviewer team or case ID shows business decisions. Select
+**Open exact decision** to inspect and act on that single proposal in its
+original workflow, with the same reviewer permissions and approval rules.
+
 Open **Activity & reports → Supervisor report** to see the oldest active
 approval, unresolved receipts, review turnaround, denials, and workload
 access blocks. Filter by exact reviewer team, agent, or both. Open a metric

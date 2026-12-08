@@ -69,7 +69,7 @@ export async function proposeAction(workload: Workload, requestId: string, repos
   });
 }
 
-export function listActions(tenant: string, before?: string, queue: GitHubReviewQueue = "all") {
+export function listActions(tenant: string, before?: string, queue: GitHubReviewQueue = "all", id?: string) {
   return withTenantDb(tenant, async (db) => {
     const result = await db.query<TriageRow>(
       `select actions.*, (expires_at <= statement_timestamp()) as expired,
@@ -78,8 +78,8 @@ export function listActions(tenant: string, before?: string, queue: GitHubReview
          from monolith.github_triage_actions actions where tenant_id = $1
           and ($2::uuid is null or (created_at, id) < (
             select created_at, id from monolith.github_triage_actions where tenant_id = $1 and id = $2
-          )) ${reviewQueueFilter[queue]}
-        order by created_at desc, id desc limit 51`, [tenant, before ?? null],
+          )) and ($3::uuid is null or id=$3) ${reviewQueueFilter[queue]}
+        order by created_at desc, id desc limit 51`, [tenant, before ?? null, id ?? null],
     );
     const rows = result.rows.slice(0, 50);
     return {

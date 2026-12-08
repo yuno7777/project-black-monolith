@@ -32,6 +32,15 @@ export function Rail() {
         <IconLedger />
       </Link>
       <Link
+        href="/review"
+        className={`rail-btn${path === "/review" ? " on" : ""}`}
+        aria-label="Review queue"
+        aria-current={path === "/review" ? "page" : undefined}
+        title="Review queue"
+      >
+        <IconActivity />
+      </Link>
+      <Link
         href="/business"
         className={`rail-btn${path === "/business" ? " on" : ""}`}
         aria-label="Business workspace"

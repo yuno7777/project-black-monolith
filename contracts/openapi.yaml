@@ -724,6 +724,49 @@ paths:
                         events: { type: integer, minimum: 0 }
                         protected_events: { type: integer, minimum: 0 }
         "422": { description: An agent or session ID is missing or invalid. }
+  /api/review:
+    get:
+      operationId: listUnifiedReviewQueue
+      security: [{ bearerAuth: [] }]
+      description: Tenant-scoped GitHub and business review metadata. Draft actions are available in their dedicated views.
+      parameters:
+        - in: query
+          name: provider
+          schema: { type: string, enum: [all, business, github] }
+        - in: query
+          name: status
+          schema: { type: string, enum: [all, pending, uncertain, succeeded, denied, failed, expired, revoked, changes_requested, stale, dispatching, reconciled], default: pending }
+        - in: query
+          name: agent
+          schema: { type: string, maxLength: 128 }
+        - in: query
+          name: team
+          description: An exact reviewer team limits results to business decisions.
+          schema: { type: string, maxLength: 128 }
+        - in: query
+          name: case
+          description: An exact case ID limits results to business decisions.
+          schema: { type: string, maxLength: 128 }
+        - in: query
+          name: deadline
+          schema: { type: string, enum: [all, soon] }
+        - in: query
+          name: before
+          schema: { type: string }
+          description: Use the returned next cursor to request an older page.
+      responses:
+        "200":
+          description: Up to 25 matching decisions.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [decisions, next]
+                properties:
+                  decisions: { type: array, maxItems: 25, items: { type: object } }
+                  next: { type: [string, "null"] }
+        "401": { description: A signed-in operator is required. }
+        "422": { description: Invalid filter or cursor. }
   /api/github/triage:
     get:
       operationId: listGitHubTriageActions
@@ -732,6 +775,10 @@ paths:
       parameters:
         - name: before
           in: query
+          schema: { type: string, format: uuid }
+        - name: id
+          in: query
+          description: Load the exact decision when opening it from the unified review queue.
           schema: { type: string, format: uuid }
         - name: queue
           in: query
