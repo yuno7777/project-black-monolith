@@ -1,3 +1,4 @@
+import { downloadEvidence } from "@/lib/evidence-download";
 import { exportIncidentEvidence } from "@/lib/incident-store";
 import { requireOperator } from "@/lib/route-auth";
 
@@ -25,25 +26,8 @@ export async function GET(
     if (!payload) {
       return Response.json({ error: "no such event in the ledger" }, { status: 404 });
     }
-    const headers: Record<string, string> = {
-      "content-type": "application/json; charset=utf-8",
-      "content-disposition": `attachment; filename="monolith-evidence-${eventId}.json"`,
-      "cache-control": "private, no-store",
-      // The digest is a checksum of the canonical body. It detects accidental
-      // corruption; it is not an authenticity claim, because anyone who can
-      // edit the bundle can recompute it. The signature header is what
-      // carries authenticity, and it is present only when a bundle is
-      // actually signed.
-      "X-Monolith-Evidence-Algorithm": payload.integrity.algorithm,
-      "X-Monolith-Evidence-SHA256": payload.integrity.canonical_sha256,
-      "X-Monolith-Evidence-Signed": payload.integrity.signature ? "true" : "false",
-    };
-    if (payload.integrity.signature) {
-      headers["X-Monolith-Evidence-Signature"] = `hmac-sha256=${payload.integrity.signature}`;
-    }
-    return new Response(`${JSON.stringify(payload, null, 2)}\n`, {
-      headers,
-    });
+    const { integrity, ...body } = payload;
+    return downloadEvidence(body, `monolith-evidence-${eventId}.json`, integrity);
   } catch (error) {
     console.error("failed to export incident evidence", error);
     return Response.json({ error: "evidence export is temporarily unavailable" }, { status: 503 });

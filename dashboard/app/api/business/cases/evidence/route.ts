@@ -1,5 +1,6 @@
 import { businessError, businessOperator } from "@/lib/business-http";
 import { readCaseEvidence } from "@/lib/business-store";
+import { downloadEvidence } from "@/lib/evidence-download";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -16,13 +17,7 @@ export async function GET(req: Request) {
       exported_by: operator.actor,
       ...evidence,
     };
-    return new Response(`${JSON.stringify(bundle, null, 2)}\n`, {
-      headers: {
-        "Content-Type": "application/json; charset=utf-8",
-        "Content-Disposition": `attachment; filename="monolith-case-${caseId.replaceAll(":", "_")}.json"`,
-        "Cache-Control": "private, no-store",
-      },
-    });
+    return downloadEvidence(bundle, `monolith-case-${caseId.replaceAll(":", "_")}.json`);
   } catch (error) {
     return businessError(error);
   }

@@ -658,11 +658,12 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [schema, exported_at, exported_by, case, decisions, activity, truncated]
+                required: [schema, exported_at, exported_by, case, decisions, activity, truncated, integrity]
                 properties:
                   schema: { const: "project-black-monolith/business-case-evidence@1" }
                   exported_at: { type: string, format: date-time }
                   exported_by: { type: string }
+                  integrity: { $ref: "#/components/schemas/EvidenceIntegrity" }
                   case:
                     type: object
                     required: [tenant_id, case_id, template_id, assignee]
@@ -787,12 +788,13 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [schema, exported_at, exported_by, action]
+                required: [schema, exported_at, exported_by, action, integrity]
                 additionalProperties: false
                 properties:
                   schema: { const: "project-black-monolith/github-approval-evidence@1" }
                   exported_at: { type: string, format: date-time }
                   exported_by: { type: string }
+                  integrity: { $ref: "#/components/schemas/EvidenceIntegrity" }
                   action:
                     type: object
                     additionalProperties: false
@@ -1098,6 +1100,14 @@ components:
       type: http
       scheme: bearer
   schemas:
+    EvidenceIntegrity:
+      type: object
+      required: [algorithm, canonical_sha256, signature]
+      additionalProperties: false
+      properties:
+        algorithm: { type: string, enum: [SHA-256, HMAC-SHA256] }
+        canonical_sha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+        signature: { type: [string, "null"], pattern: '^[a-f0-9]{64}$' }
     CorrelationIdentity:
       type: string
       minLength: 1

@@ -2,6 +2,7 @@ import { githubConfig, TriageError, triageResponse } from "@/lib/github-triage";
 import { readActionEvidence, reconcileAction, reviewAction, revokeActionSession, triageId } from "@/lib/github-triage-store";
 import { jsonBodyError, readJsonBody } from "@/lib/request-body";
 import { requireOperator } from "@/lib/route-auth";
+import { downloadEvidence } from "@/lib/evidence-download";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -19,13 +20,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       exported_by: operator.actor,
       action,
     };
-    return new Response(`${JSON.stringify(evidence, null, 2)}\n`, {
-      headers: {
-        "content-type": "application/json; charset=utf-8",
-        "content-disposition": `attachment; filename="monolith-approval-${id}.json"`,
-        "cache-control": "private, no-store",
-      },
-    });
+    return downloadEvidence(evidence, `monolith-approval-${id}.json`);
   } catch (error) {
     return triageResponse(error);
   }

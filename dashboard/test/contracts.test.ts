@@ -1827,6 +1827,25 @@ test("evidence bundles can be verified, and an unsigned one says so", async () =
   delete process.env.MONOLITH_ALERT_WEBHOOK_SECRET;
 });
 
+test("downloaded evidence verifies after JSON serialization and rejects false signatures", async () => {
+  const { downloadEvidence } = await import("../lib/evidence-download");
+  const { computeEvidenceIntegrity, verifyEvidenceIntegrity } = await import("../lib/evidence-integrity.mjs");
+  const body = { schema: "fixture", exported_at: new Date("2026-12-08T00:00:00Z"), row: { private: undefined, count: 2 } };
+  const env = { MONOLITH_EVIDENCE_SIGNING_SECRET: "offline-fixture-key-for-the-test-only" };
+  const response = downloadEvidence(body, "fixture.json", computeEvidenceIntegrity(body, env));
+  const exported = await response.json();
+  assert.equal(response.headers.get("X-Monolith-Evidence-SHA256"), exported.integrity.canonical_sha256);
+  assert.equal(verifyEvidenceIntegrity(exported, env).authenticated, true);
+  const edited = { ...exported, row: { count: 3 } };
+  assert.equal(verifyEvidenceIntegrity(edited, env).intact, false);
+  edited.integrity = { ...exported.integrity, canonical_sha256: computeEvidenceIntegrity({
+    schema: exported.schema, exported_at: exported.exported_at, row: edited.row,
+  }, {}).canonical_sha256 };
+  assert.equal(verifyEvidenceIntegrity(edited, env).authenticated, false);
+  edited.integrity.signature = "é".repeat(64);
+  assert.equal(verifyEvidenceIntegrity(edited, env).intact, false);
+});
+
 test("the evidence export rejects a malformed event id instead of failing open", async () => {
   const { GET: exportGet } = await import("../app/api/incidents/[eventId]/export/route");
   delete process.env.DATABASE_URL;

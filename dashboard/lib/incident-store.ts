@@ -1,11 +1,10 @@
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { computeEvidenceIntegrity } from "./evidence-integrity.mjs";
 import type { PoolClient } from "pg";
 import { withTenantDb } from "@/lib/db";
 import { getMemoryEventsForTenant } from "@/lib/event-store";
 import type {
   AuditEntry,
   EvidenceBundle,
-  EvidenceIntegrity,
   Incident,
   IncidentStatus,
   MonolithEvent,
@@ -906,105 +905,7 @@ export async function sessionForEvent(eventId: string, tenantId: string): Promis
 
 // --- Cryptographically signed forensic evidence bundles (DASH-4) ------------
 
-export function canonicalizeJson(value: unknown): string {
-  if (value === null || typeof value !== "object") {
-    return JSON.stringify(value);
-  }
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => canonicalizeJson(item)).join(",")}]`;
-  }
-  const obj = value as Record<string, unknown>;
-  const keys = Object.keys(obj)
-    .filter((key) => obj[key] !== undefined)
-    .sort();
-  const entries = keys.map((key) => `${JSON.stringify(key)}:${canonicalizeJson(obj[key])}`);
-  return `{${entries.join(",")}}`;
-}
-
-export function computeEvidenceIntegrity(
-  bundleWithoutIntegrity: Record<string, unknown>,
-  env: NodeJS.ProcessEnv = process.env,
-): EvidenceIntegrity {
-  const canonical = canonicalizeJson(bundleWithoutIntegrity);
-  const canonicalSha256 = createHash("sha256").update(canonical, "utf8").digest("hex");
-  // Only a dedicated evidence key signs a bundle. Falling back to the alert
-  // webhook secret would reuse one key for two unrelated purposes, so a
-  // compromise of the webhook signing path would also forge evidence.
-  const secret = env.MONOLITH_EVIDENCE_SIGNING_SECRET?.trim() || "";
-  if (secret.length >= 32 && !/[\r\n\0]/.test(secret)) {
-    const signature = createHmac("sha256", secret).update(canonical, "utf8").digest("hex");
-    return {
-      algorithm: "HMAC-SHA256",
-      canonical_sha256: canonicalSha256,
-      signature,
-    };
-  }
-  return {
-    algorithm: "SHA-256",
-    canonical_sha256: canonicalSha256,
-    signature: null,
-  };
-}
-
-export interface EvidenceVerification {
-  /** The bundle body is byte-for-byte the one that was signed. */
-  intact: boolean;
-  /** The bundle carries a signature, and it matches the configured key. */
-  authenticated: boolean;
-  /** Why verification did not succeed, in words a reader can act on. */
-  reason: string;
-}
-
-/**
- * Check an evidence bundle against the configured signing key.
- *
- * Without this, nothing in the product could tell a forged bundle from a
- * genuine one: the exporter computed a signature and nothing ever checked
- * it. `intact` says the body still hashes to the recorded digest;
- * `authenticated` says the signature verifies under the evidence key. A
- * bundle exported without a signing key is intact but not authenticated, and
- * a consumer must be able to tell those apart.
- */
-export function verifyEvidenceIntegrity(
-  bundle: EvidenceBundle,
-  env: NodeJS.ProcessEnv = process.env,
-): EvidenceVerification {
-  const { integrity, ...body } = bundle;
-  if (!integrity || typeof integrity !== "object") {
-    return { intact: false, authenticated: false, reason: "the bundle carries no integrity block" };
-  }
-  const canonical = canonicalizeJson(body);
-  const canonicalSha256 = createHash("sha256").update(canonical, "utf8").digest("hex");
-  if (canonicalSha256 !== integrity.canonical_sha256) {
-    return {
-      intact: false,
-      authenticated: false,
-      reason: "the bundle contents do not match the recorded digest",
-    };
-  }
-  if (!integrity.signature) {
-    return {
-      intact: true,
-      authenticated: false,
-      reason: "the bundle was exported without a signing key, so it is not authenticated",
-    };
-  }
-  const secret = env.MONOLITH_EVIDENCE_SIGNING_SECRET?.trim() || "";
-  if (secret.length < 32 || /[\r\n\0]/.test(secret)) {
-    return {
-      intact: true,
-      authenticated: false,
-      reason: "no usable evidence signing key is configured, so the signature cannot be checked",
-    };
-  }
-  const expected = createHmac("sha256", secret).update(canonical, "utf8").digest("hex");
-  const matches =
-    expected.length === integrity.signature.length
-    && timingSafeEqual(Buffer.from(expected, "utf8"), Buffer.from(integrity.signature, "utf8"));
-  return matches
-    ? { intact: true, authenticated: true, reason: "the bundle is intact and its signature verifies" }
-    : { intact: true, authenticated: false, reason: "the signature does not match the bundle contents" };
-}
+export { verifyEvidenceIntegrity } from "./evidence-integrity.mjs";
 
 export async function exportIncidentEvidence(
   eventId: string,

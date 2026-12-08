@@ -2,6 +2,7 @@ import { pauseAgent, readAgentIncident, resumeAgent, retireWorkloadSession, vali
 import { TriageError } from "@/lib/github-triage";
 import { jsonBodyError, readJsonBody } from "@/lib/request-body";
 import { requireOperator } from "@/lib/route-auth";
+import { downloadEvidence } from "@/lib/evidence-download";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -27,11 +28,14 @@ export async function GET(req: Request) {
   if (!validIncidentAgent(agent)) return Response.json({ error: "a valid agent ID is required" }, { status: 422 });
   try {
     const evidence = await readAgentIncident(identity.tenant_id, agent);
-    const headers: Record<string, string> = { "Cache-Control": "no-store" };
     if (query.get("download") === "1") {
-      headers["Content-Disposition"] = `attachment; filename="agent-incident-${agent.replaceAll(":", "_")}.json"`;
+      return downloadEvidence({
+        schema: "project-black-monolith/agent-incident-evidence@1",
+        exported_by: identity.actor,
+        ...evidence,
+      }, `agent-incident-${agent.replaceAll(":", "_")}.json`);
     }
-    return Response.json(evidence, { headers });
+    return Response.json(evidence, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return unavailable(error);
   }

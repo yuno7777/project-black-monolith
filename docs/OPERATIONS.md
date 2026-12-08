@@ -194,6 +194,26 @@ the active tenant's RLS context.
    trail before coordinating outside the dashboard.
 5. Re-run the deterministic evaluation profile after any detector or policy
    change; use the real profile only when its external backends are available.
+## Verify downloaded evidence
+
+Forensics, business case, GitHub approval, and agent incident downloads all
+include a SHA-256 digest of the JSON body. Configure a dedicated
+`MONOLITH_EVIDENCE_SIGNING_SECRET` of at least 32 characters on the dashboard
+to sign exports with HMAC-SHA256. The same key verifies them offline. Keep the
+key with the evidence custodian and retain the appropriate key for historical
+exports if the signing key is rotated.
+
+```bash
+node dashboard/scripts/verify-evidence.mjs path/to/evidence.json
+```
+
+The command requires a valid signature by default. Use `--allow-unsigned`
+only for checksum checks on knowingly unsigned exports. A checksum can
+detect accidental changes. A valid HMAC authenticates the bundle to the
+holder of the signing key. The tool reports these results separately and
+exits with status 1 if verification fails or 2 if the input cannot be read.
+Verification runs locally and accepts JSON files up to 16 MiB.
+
 ## Pause an agent during an incident
 
 Sign in as an admin and open **Operations → Agent incident controls**.
