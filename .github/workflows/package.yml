@@ -19,7 +19,7 @@ jobs:
           python scripts/package_release.py --output /tmp/release-a
           python scripts/package_release.py --output /tmp/release-b
           cmp /tmp/release-a/black-monolith-0.3.0-rc.1-source.zip /tmp/release-b/black-monolith-0.3.0-rc.1-source.zip
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: black-monolith-source-release
           path: /tmp/release-a/*
@@ -49,7 +49,7 @@ jobs:
           toolchain: '1.86'
       - run: cargo build --locked --release --manifest-path mcp-shield/Cargo.toml
       - run: python scripts/build_platform_bundle.py --platform ${{ matrix.platform }}
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: black-monolith-${{ matrix.platform }}
           path: |
