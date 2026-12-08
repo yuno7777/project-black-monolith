@@ -70,9 +70,12 @@ paths:
                 source: { type: string, pattern: '^[a-zA-Z0-9_.-]{1,128}$' }
                 allowed: { type: boolean }
                 expected_allowed: { type: [boolean, 'null'], description: Reject a stale source access preview when supplied. }
+                expires_at: { type: [integer, 'null'], minimum: 1, maximum: 253402300799, description: UTC Unix seconds for temporary access. Explicit null sets indefinite access. Omit to preserve an existing deadline. }
+                expected_expires_at: { type: [integer, 'null'], minimum: 1, maximum: 253402300799, description: Reject a preview whose active deadline changed. }
       responses:
         "200": { description: Permission change committed. }
         "409": { description: The source permission changed after preview, or source permissions are disabled. }
+        "422": { description: A grant field or requested deadline is invalid. }
   /admin/source-access/migrate:
     post:
       operationId: migrateDocumentSource

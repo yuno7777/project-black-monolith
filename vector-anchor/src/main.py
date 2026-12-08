@@ -98,6 +98,8 @@ class SourceGrant(StrictRequest):
     source: SourceId
     allowed: bool = Field(strict=True)
     expected_allowed: bool | None = Field(default=None, strict=True)
+    expires_at: int | None = Field(default=None, strict=True, ge=1, le=253402300799)
+    expected_expires_at: int | None = Field(default=None, strict=True, ge=1, le=253402300799)
 
 
 class SourceMigration(StrictRequest):
@@ -240,8 +242,10 @@ def _source_admin(request: Request) -> RetrieverProxy:
 def list_source_access(request: Request):
     proxy = _source_admin(request)
     assert proxy.source_policy is not None
-    return {"grants": [{"agent": agent, "source": source} for agent, source in
-                       proxy.source_policy.grants(proxy.cfg.tenant_id)]}
+    return {"grants": [
+        {"agent": agent, "source": source, **({"expires_at": expiry} if expiry is not None else {})}
+        for agent, source, expiry in proxy.source_policy.active_grants(proxy.cfg.tenant_id)
+    ]}
 
 
 @app.post("/admin/source-access")
@@ -249,12 +253,18 @@ def set_source_access(req: SourceGrant, request: Request):
     proxy = _source_admin(request)
     assert proxy.source_policy is not None
     with proxy._state_lock:
-        applied = proxy.source_policy.set(
-            proxy.cfg.tenant_id, req.agent, req.source, req.allowed, expected_allowed=req.expected_allowed
-        )
+        time_fields = req.model_dump(include={"expires_at", "expected_expires_at"}, exclude_unset=True)
+        try:
+            applied = proxy.source_policy.set(
+                proxy.cfg.tenant_id, req.agent, req.source, req.allowed,
+                expected_allowed=req.expected_allowed, **time_fields,
+            )
+        except ValueError as error:
+            raise HTTPException(422, detail=str(error)) from error
         if not applied:
             raise HTTPException(409, detail="Source access changed. Refresh and preview again.")
-        proxy.emit("source_permission_changed", "info", {"agent": req.agent, "source": req.source},
+        proxy.emit("source_permission_changed", "info", {"agent": req.agent, "source": req.source,
+                   **({"expires_at": req.expires_at} if req.expires_at is not None else {})},
                    outcome="granted" if req.allowed else "revoked")
     return {"allowed": req.allowed}
 

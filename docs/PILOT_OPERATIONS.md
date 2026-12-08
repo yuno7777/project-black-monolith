@@ -218,6 +218,19 @@ Pull request builds use the development version `0.3.0-rc.1`.
 
 ### Rollback with VectorAnchor source permissions
 
+Under **Onboarding → Document source permissions**, enter an optional
+expiration time for temporary document access. The preview shows the current
+and planned deadlines. Apply refuses the change if the active grant or its
+deadline changed after preview. At expiry, new retrievals omit the source
+before ranking. Reapplying access after expiry requires a new preview.
+
+Temporary grants are stored separately from indefinite grants. Back up the
+entire source policy SQLite database with the Chroma volume. A restore retains
+the original expiry. Keep source policy edits paused if you roll back the
+VectorAnchor reader to a release that predates temporary grants. That reader
+can continue enforcing existing indefinite grants. Temporary grants remain
+unavailable until a compatible reader is restored.
+
 When a corpus has source permissions, keep a permission-aware VectorAnchor
 running against its original Chroma volume during a dashboard rollback.
 Releases from before source permissions can read that volume but do not enforce
