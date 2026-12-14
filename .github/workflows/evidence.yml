@@ -53,7 +53,7 @@ jobs:
           python evaluation/real_models.py vector --output evaluation/results/semantic-real.json
           bash evaluation/ollama_ci.sh evaluate llama3.2:1b evaluation/results/llama-real.json
           bash evaluation/ollama_ci.sh evaluate qwen2.5:0.5b evaluation/results/qwen-real.json
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '22'
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
